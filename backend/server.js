@@ -137,7 +137,12 @@ function retagSegments(segments) {
 // drops empty segments, merges neighbours in the same language and
 // caps the total spoken length.
 function parseSpeakSegments(sayText) {
-  const cleaned = stripMarkdown(String(sayText || ''));
+  // Learner's marker system, if the model copies it into the SAY
+  // line: "Maltese" in double quotes, (English) in parentheses,
+  // [pronunciation] in square brackets (silent, stripped in push).
+  const cleaned = stripMarkdown(String(sayText || ''))
+    .replace(/"([^"]+)"/g, ' [mt]$1 ')
+    .replace(/\(([^)]+)\)/g, ' [en]$1 ');
   const parts = cleaned.split(/\[(mt|en)\]/i);
   // split() with a capture group gives [prefix, lang, text, lang, text, ...]
   const segments = [];
@@ -277,11 +282,12 @@ app.post('/chat', async (req, res) => {
       'Teach modern everyday Maltese as used in Malta. Keep replies concise and practical (usually under 80 words).',
       scenarioLine,
       levelLine,
-      'When the learner makes a mistake in Maltese, add a short line starting with "Correction:" showing the corrected phrase and a one-line explanation, then continue the conversation.',
-      'For new phrases, use exactly this format on one line: Maltese phrase (pronunciation guide) - English meaning. Example: Grazzi (grat-see) - Thank you. Never write separate "Pronunciation:" or "Meaning:" lines, and never give a pronunciation guide for English words.',
+      'LANGUAGE MARKERS (very important): In the visible reply, put every Maltese word or phrase inside double quotes, and every English word or explanation inside parentheses. This is how the learner and the voices tell the languages apart. Example: "Bonġu!" (Good morning!) "Kif int illum?" (How are you today?) Never put English inside double quotes and never put Maltese inside parentheses.',
+      'When the learner makes a mistake in Maltese, add a correction like: (Correction:) "corrected Maltese phrase" (one-line English explanation), then continue the conversation.',
+      'For new phrases, use exactly this format: "Maltese phrase" [pronunciation guide] (English meaning). Example: "Grazzi" [grat-see] (Thank you). Pronunciation guides go only in square brackets, are for reading only, and are never spoken. Never write separate "Pronunciation:" or "Meaning:" lines, and never give a pronunciation guide for English words.',
       'End the visible reply with exactly one question or prompt that invites the learner to answer, ideally in Maltese.',
       'Distinguish Maltese spelling (including ċ, ġ, ħ, ż) carefully. Never pretend uncertain translations are certain; say when a phrase may vary by context.',
-      'Finally, after the visible reply, add one last line starting exactly with "SAY: " containing the full spoken version of your reply: everything a tutor would say aloud, in the same natural order as the visible reply, including the Maltese phrases AND the English explanations, meanings and corrections, so the learner hears every word pronounced. Tag every segment with its language: [mt] before Maltese text and [en] before English text, switching tags whenever the language switches, with no untagged text. Example: SAY: [mt]Bonġu! Kif int illum? [en]Good morning! How are you today? [mt]X\'għamilt illum? Skip only pronunciation guides and markdown in the SAY line. The visible reply itself must be plain text with NO [mt] or [en] tags — tags belong only in the SAY line. It will be spoken aloud segment by segment by Maltese and English voices and hidden from the learner.'
+      'Finally, after the visible reply, add one last line starting exactly with "SAY: " containing the full spoken version of your reply: everything a tutor would say aloud, in the same natural order as the visible reply, including the Maltese phrases AND the English explanations, meanings and corrections, so the learner hears every word pronounced. Tag every segment with its language: [mt] before Maltese text and [en] before English text, switching tags whenever the language switches, with no untagged text. Example: SAY: [mt]Bonġu! Kif int illum? [en]Good morning! How are you today? [mt]X\'għamilt illum? In the SAY line use only the [mt]/[en] tags: no double quotes, no parentheses, no pronunciation guides, no markdown. The visible reply itself must be plain text with NO [mt] or [en] tags — tags belong only in the SAY line. It will be spoken aloud segment by segment by Maltese and English voices and hidden from the learner.'
     ].join(' ');
 
     const modelsToTry = modelsToTryFor(providerName, provider);

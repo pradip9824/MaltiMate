@@ -1558,7 +1558,7 @@ fun CallScreen(
 }
 
 @Composable fun ProgressScreen(done: Int, streak: Int, xp: Int, modifier: Modifier = Modifier) {
-    val total = 18
+    val total = 36
     Column(modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Your progress", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Card(colors = CardDefaults.cardColors(containerColor = Color.White)) { Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("Learning journey", fontWeight = FontWeight.Bold); Text("$done of $total game lessons completed", style = MaterialTheme.typography.headlineMedium, color = Blue, fontWeight = FontWeight.Bold); LinearProgressIndicator(progress = { (done.coerceAtMost(total).toFloat() / total) }, modifier = Modifier.fillMaxWidth()); Text("${done.coerceAtMost(total)} of $total lessons completed", color = Color.Gray) } }

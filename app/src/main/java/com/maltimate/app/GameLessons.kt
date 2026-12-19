@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -126,6 +127,101 @@ private val gameUnits = listOf(
         Vocab("Ftit", "fteet", "A little"),
         Vocab("Ħafna", "haf-na", "A lot"),
         Vocab("Karta", "kar-ta", "Card")
+    )),
+    GameUnit("family", "Family & People", "Talk about your family", Color(0xFFFF6B9D), "👨‍👩‍👧", listOf(
+        Vocab("Il-familja", "il-fa-meel-ya", "The family"),
+        Vocab("L-omm", "l-omm", "Mother"),
+        Vocab("Il-missier", "il-mis-seer", "Father"),
+        Vocab("Il-ħu", "il-hoo", "Brother"),
+        Vocab("L-oħt", "l-oht", "Sister"),
+        Vocab("L-iben", "l-ee-ben", "Son"),
+        Vocab("Il-bint", "il-bint", "Daughter"),
+        Vocab("Ħabib", "ha-beeb", "Friend (male)"),
+        Vocab("Ħabiba", "ha-bee-ba", "Friend (female)"),
+        Vocab("Ir-raġel", "ir-ra-jel", "The man / husband"),
+        Vocab("Il-mara", "il-ma-ra", "The woman / wife"),
+        Vocab("It-tifel", "it-tee-fel", "The boy"),
+        Vocab("It-tifla", "it-teef-la", "The girl"),
+        Vocab("Din hi l-familja tiegħi", "deen ee l-fa-meel-ya tee-ay", "This is my family")
+    )),
+    GameUnit("time", "Time & Days", "Today, tomorrow, Monday…", Color(0xFF6C5CE7), "🕐", listOf(
+        Vocab("Illum", "il-loom", "Today"),
+        Vocab("Għada", "aa-da", "Tomorrow"),
+        Vocab("Ilbieraħ", "il-bee-rah", "Yesterday"),
+        Vocab("Issa", "is-sa", "Now"),
+        Vocab("Filgħodu", "fil-oo-doo", "In the morning"),
+        Vocab("Filgħaxija", "fil-aa-shee-ya", "In the evening"),
+        Vocab("Billejl", "bil-leyl", "At night"),
+        Vocab("X'ħin hu?", "sh-heen oo", "What time is it?"),
+        Vocab("Siegħa", "see-a", "An hour / one o'clock"),
+        Vocab("It-Tnejn", "it-tneyn", "Monday"),
+        Vocab("It-Tlieta", "it-tree-ta", "Tuesday"),
+        Vocab("L-Erbgħa", "l-erb-a", "Wednesday"),
+        Vocab("Il-Ħamis", "il-ha-mees", "Thursday"),
+        Vocab("Il-Ġimgħa", "il-jeem-a", "Friday"),
+        Vocab("Is-Sibt", "is-sibt", "Saturday"),
+        Vocab("Il-Ħadd", "il-hadd", "Sunday")
+    )),
+    GameUnit("weather", "Weather", "Sun, rain and the sea", Color(0xFF2D9CDB), "🌤️", listOf(
+        Vocab("It-temp", "it-temp", "The weather"),
+        Vocab("Ix-xemx", "ish-shemsh", "The sun"),
+        Vocab("Ix-xita", "ish-shee-ta", "The rain"),
+        Vocab("Ir-riħ", "ir-reeh", "The wind"),
+        Vocab("Is-sħana", "is-ha-na", "The heat"),
+        Vocab("Il-kesħa", "il-kes-ha", "The cold"),
+        Vocab("Is-sħab", "is-haab", "The clouds"),
+        Vocab("Il-baħar", "il-ba-har", "The sea"),
+        Vocab("Is-sajf", "is-sayf", "Summer"),
+        Vocab("Ix-xitwa", "ish-sheet-wa", "Winter"),
+        Vocab("Illum it-temp sabiħ", "il-loom it-temp sa-beeh", "Today the weather is nice"),
+        Vocab("Qed tagħmel ix-xita", "ed ta-mel ish-shee-ta", "It's raining"),
+        Vocab("Hemm ix-xemx", "emm ish-shemsh", "It's sunny")
+    )),
+    GameUnit("directions", "Directions & Places", "Find your way around", Color(0xFF8D6E63), "🧭", listOf(
+        Vocab("Fejn?", "feyn", "Where?"),
+        Vocab("Hawn", "awn", "Here"),
+        Vocab("Hemm", "emm", "There"),
+        Vocab("Ix-xellug", "ish-shel-loog", "Left"),
+        Vocab("Il-lemin", "il-le-meen", "Right"),
+        Vocab("Dritt", "dritt", "Straight ahead"),
+        Vocab("Qrib", "qreeb", "Near"),
+        Vocab("Bogħod", "bo-od", "Far"),
+        Vocab("It-triq", "it-treeq", "The street / road"),
+        Vocab("Il-pjazza", "il-pyatz-za", "The square"),
+        Vocab("Il-knisja", "il-knee-sya", "The church"),
+        Vocab("L-ispiżerija", "lis-pee-ze-ree-ya", "The pharmacy"),
+        Vocab("L-isptar", "lis-ptar", "The hospital"),
+        Vocab("L-ajruport", "lay-roo-port", "The airport"),
+        Vocab("Fejn hi l-ispiżerija?", "feyn ee lis-pee-ze-ree-ya", "Where is the pharmacy?")
+    )),
+    GameUnit("doctor", "Doctor & Health", "Say how you feel", Color(0xFFC0392B), "🩺", listOf(
+        Vocab("It-tabib", "it-ta-beeb", "The doctor"),
+        Vocab("Uġigħ", "oo-jeeh", "Pain"),
+        Vocab("Ir-ras", "ir-raas", "The head"),
+        Vocab("L-istonku", "lis-ton-koo", "The stomach"),
+        Vocab("Id-deni", "id-de-nee", "Fever"),
+        Vocab("Il-mediċina", "il-me-dee-chee-na", "Medicine"),
+        Vocab("Inħossni marid", "in-hoss-nee ma-reed", "I feel sick"),
+        Vocab("Għandi bżonn tabib", "an-dee bzonn ta-beeb", "I need a doctor"),
+        Vocab("Għandi uġigħ ta' ras", "an-dee oo-jeeh ta raas", "I have a headache"),
+        Vocab("L-emerġenza", "le-mer-jen-tsa", "Emergency"),
+        Vocab("Aħjar", "ah-yar", "Better"),
+        Vocab("Fejn hu l-isptar?", "feyn oo lis-ptar", "Where is the hospital?")
+    )),
+    GameUnit("feelings", "Feelings & Daily Life", "Your day in Maltese", Color(0xFF9B59B6), "😊", listOf(
+        Vocab("Ferħan", "fer-haan", "Happy"),
+        Vocab("Kuntent", "koon-tent", "Content / pleased"),
+        Vocab("Għajjien", "ay-yeen", "Tired"),
+        Vocab("Bil-ġuħ", "bil-jooh", "Hungry"),
+        Vocab("Bil-għatx", "bil-aatsh", "Thirsty"),
+        Vocab("Imdejjaq", "im-dey-yaq", "Sad"),
+        Vocab("Inqum kmieni", "in-qoom kmee-nee", "I wake up early"),
+        Vocab("Norqod", "nor-qod", "I sleep"),
+        Vocab("Naħdem", "nah-dem", "I work"),
+        Vocab("Nistrieħ", "nis-treeh", "I rest"),
+        Vocab("Niekol", "nee-kol", "I eat"),
+        Vocab("Nixrob", "nish-rob", "I drink"),
+        Vocab("Kif tħossok?", "keef thoss-ok", "How do you feel?")
     ))
 )
 
@@ -266,6 +362,15 @@ fun GameLessonsScreen(
     }
 
     val currentId = gameLessons.firstOrNull { it.id !in completedIds }?.id
+    // With 36 lessons the path is long: open scrolled to the current
+    // lesson. Item layout: header, then per unit a header + 3 lessons.
+    val pathState = rememberLazyListState()
+    LaunchedEffect(currentId) {
+        val current = gameLessons.firstOrNull { it.id == currentId } ?: return@LaunchedEffect
+        val unitIndex = gameUnits.indexOfFirst { it.id == current.unit.id }
+        val itemIndex = 1 + unitIndex * 4 + 1 + current.indexInUnit
+        if (itemIndex > 2) pathState.scrollToItem(max(0, itemIndex - 1))
+    }
     Column(modifier.fillMaxSize()) {
         // Top stats bar
         Row(
@@ -290,7 +395,8 @@ fun GameLessonsScreen(
             }
         }
         LazyColumn(
-            Modifier.weight(1f).padding(horizontal = 18.dp),
+            state = pathState,
+            modifier = Modifier.weight(1f).padding(horizontal = 18.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             contentPadding = PaddingValues(bottom = 24.dp)
         ) {

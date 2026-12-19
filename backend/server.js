@@ -77,6 +77,54 @@ function stripMarkdown(text) {
     .trim();
 }
 
+// The model tags SAY segments [mt]/[en], but it sometimes mis-tags:
+// Maltese uses the Latin alphabet, borrows English words, and short
+// phrases are ambiguous, so e.g. an English correction sentence can
+// arrive tagged [mt] and get read by the Maltese voice. Re-check each
+// sentence with simple language signals and override clear mistakes.
+// Maltese signals: ċ ġ ħ ż, common Maltese words, il-/l- prefixes,
+// x'/t'/n' clitics. English signals: common English function words.
+const MT_WORDS = new Set(('bonġu grazzi jekk jogħġbok jogħġobkom kif int inti jien huwa hija aħna intom huma fejn meta għaliex kemm iva le tajjeb tajba ħafna illum għada ilbieraħ merħba nixtieq tixtieq jixtieq mhux għandi għandek trid irrid irid qed kien ikun dan din dak dik hawn hemm fuq taħt quddiem wara qabel issa dejjem qatt ukoll imma għax biex li tal tas tat taz fil bil lil minn sa u ma fi ta għal għall dwar bejn mingħajr kuljum filgħodu filgħaxija llejla xejn kollox xi ħadd ħaġa bħal aktar inqas ħafna ftit wisq biżżejjed ejja mur ara isma\' tkellem għid tgħid jgħid ngħid naħseb taf jaf naf nemmen nispera skużi jiddispjaċini prosit saħħa ċaw').split(' '));
+const EN_WORDS = new Set(('the you your yours means mean how what when where why which who please thank thanks good morning afternoon evening night welcome correction make sure use using exact spelling pronunciation right very easy and is are was were to say says said in maltese english would could should try again today tomorrow yesterday now then this that these those with without for from about into like just also more most much many some any all each other another first next last new word words phrase sentence question answer practice learn learning speak speaking listen repeat remember notice careful note example try let lets don\'t cant can\'t it\'s that\'s here there yes no ok okay well done great excellent perfect nice job work works going want wants need needs get gets go goes come comes see sees look looks know knows think thinks feel feels').split(' '));
+
+function languageScore(text) {
+  let mt = 0, en = 0;
+  const words = String(text).toLowerCase().match(/[\p{L}]+(?:['’][\p{L}]+)?/gu) || [];
+  for (const w of words) {
+    if (/[ċġħż]/.test(w)) mt += 3;
+    if (MT_WORDS.has(w)) mt += 2;
+    if (EN_WORDS.has(w)) en += 2;
+    if (/^(il|l|tal|tas|tat|taz|fil|bil)-/.test(w)) mt += 2;
+    if (/^(x|t|n|j|s)['’]/.test(w)) mt += 2;
+  }
+  return { mt, en };
+}
+
+// Split segments into sentences, re-tag clear mistakes, re-merge.
+function retagSegments(segments) {
+  const out = [];
+  const push = (lang, text) => {
+    const t = text.trim();
+    if (!t) return;
+    const last = out[out.length - 1];
+    if (last && last.lang === lang) last.text += ' ' + t;
+    else out.push({ lang, text: t });
+  };
+  for (const seg of segments) {
+    const sentences = seg.text.match(/[^.!?]+[.!?]*\s*/g) || [seg.text];
+    for (const sentence of sentences) {
+      const { mt, en } = languageScore(sentence);
+      let lang = seg.lang;
+      // Override only on a clear signal, so short/ambiguous phrases
+      // keep the model's tag.
+      if (seg.lang === 'mt' && en >= 4 && en > mt + 2) lang = 'en';
+      if (seg.lang === 'en' && mt >= 4 && mt > en + 2) lang = 'mt';
+      push(lang, sentence);
+    }
+  }
+  return out;
+}
+
 // Parse a SAY line into language-tagged segments the app speaks in
 // order, e.g. "[mt]Bonġu! [en]Good morning!" ->
 // [{lang:'mt',text:'Bonġu!'}, {lang:'en',text:'Good morning!'}].
@@ -115,7 +163,7 @@ function parseSpeakSegments(sayText) {
   // Cap total spoken length at ~1200 characters.
   let budget = 1200;
   const capped = [];
-  for (const seg of segments) {
+  for (const seg of retagSegments(segments)) {
     if (budget <= 0) break;
     const text = seg.text.slice(0, budget).trim();
     if (text) capped.push({ lang: seg.lang, text });

@@ -147,6 +147,11 @@ function parseSpeakSegments(sayText) {
     // The model sometimes copies them into the SAY line despite
     // instructions, so strip (...) and [...] here deterministically.
     const t = String(text || '')
+      // Also drop any "Pronunciation: ..." guide the model writes
+      // outside brackets, plus spelled-out/pronounced respellings.
+      .replace(/pronunciation\s*:[^.!?]*/gi, ' ')
+      .replace(/,?\s*(spelled|pronounced)\s+[^,.!?]*/gi, ' ')
+      .replace(/\bmeaning\s*:/gi, ' ')
       .replace(/\([^)]*\)/g, ' ')
       .replace(/\[[^\]]*\]/g, ' ')
       .replace(/\s+([,.!?;:])/g, '$1')
@@ -273,7 +278,7 @@ app.post('/chat', async (req, res) => {
       scenarioLine,
       levelLine,
       'When the learner makes a mistake in Maltese, add a short line starting with "Correction:" showing the corrected phrase and a one-line explanation, then continue the conversation.',
-      'For new phrases, show: Maltese phrase, simple pronunciation guide, English meaning.',
+      'For new phrases, use exactly this format on one line: Maltese phrase (pronunciation guide) - English meaning. Example: Grazzi (grat-see) - Thank you. Never write separate "Pronunciation:" or "Meaning:" lines, and never give a pronunciation guide for English words.',
       'End the visible reply with exactly one question or prompt that invites the learner to answer, ideally in Maltese.',
       'Distinguish Maltese spelling (including ċ, ġ, ħ, ż) carefully. Never pretend uncertain translations are certain; say when a phrase may vary by context.',
       'Finally, after the visible reply, add one last line starting exactly with "SAY: " containing the full spoken version of your reply: everything a tutor would say aloud, in the same natural order as the visible reply, including the Maltese phrases AND the English explanations, meanings and corrections, so the learner hears every word pronounced. Tag every segment with its language: [mt] before Maltese text and [en] before English text, switching tags whenever the language switches, with no untagged text. Example: SAY: [mt]Bonġu! Kif int illum? [en]Good morning! How are you today? [mt]X\'għamilt illum? Skip only pronunciation guides and markdown in the SAY line. The visible reply itself must be plain text with NO [mt] or [en] tags — tags belong only in the SAY line. It will be spoken aloud segment by segment by Maltese and English voices and hidden from the learner.'
@@ -355,6 +360,7 @@ app.post('/tts', async (req, res) => {
     // Final guard: never pronounce bracketed pronunciation guides,
     // even when an older app/history sends them.
     const text = stripMarkdown(String(req.body?.text ?? ''))
+      .replace(/pronunciation\s*:[^.!?]*/gi, ' ')
       .replace(/\([^)]*\)/g, ' ')
       .replace(/\[[^\]]*\]/g, ' ')
       .replace(/\s+/g, ' ')

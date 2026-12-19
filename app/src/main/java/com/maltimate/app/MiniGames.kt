@@ -1,6 +1,7 @@
 package com.maltimate.app
 
 import android.media.AudioManager
+import androidx.activity.compose.BackHandler
 import android.media.ToneGenerator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -92,6 +93,12 @@ fun GamesScreen(
         activeGame = game
     }
 
+    // Back from a running game returns to the games hub; back from
+    // the hub is handled at app level (previous tab).
+    BackHandler(enabled = activeGame != null) {
+        stopSpeaking()
+        activeGame = null
+    }
     when (val game = activeGame) {
         null -> GamesHub(
             bestLightning = prefs.getInt("best_lightning", 0),

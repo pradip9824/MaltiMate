@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.ToneGenerator
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
@@ -578,6 +579,7 @@ fun GameLessonsScreen(
     // "Start exercises" begins the lesson player.
     val learning = learnLesson
     if (learning != null) {
+        BackHandler { stopSpeaking(); learnLesson = null }
         LearnScreen(
             unit = learning.unit,
             lesson = learning,
@@ -596,6 +598,9 @@ fun GameLessonsScreen(
     }
 
     if (showAlphabet) {
+        // Back to guidebook if opened from there, else to the path
+        // (showGuidebook still holds that state underneath).
+        BackHandler { stopSpeaking(); showAlphabet = false }
         AlphabetScreen(
             speak = speak,
             stopSpeaking = stopSpeaking,
@@ -607,6 +612,7 @@ fun GameLessonsScreen(
 
     val guide = guideUnit
     if (guide != null) {
+        BackHandler { stopSpeaking(); guideUnit = null }
         val unitLessons = gameLessons.filter { it.unit.id == guide.id }
         val practiceLesson = unitLessons.firstOrNull { it.id == currentId }
             ?: unitLessons.firstOrNull { it.id in completedIds }
@@ -630,6 +636,7 @@ fun GameLessonsScreen(
     }
 
     if (showGuidebook) {
+        BackHandler { showGuidebook = false }
         GuidebookScreen(
             onUnit = { guideUnit = it },
             onAlphabet = { showAlphabet = true },
@@ -641,6 +648,7 @@ fun GameLessonsScreen(
 
     val active = activeLesson
     if (active != null) {
+        BackHandler { stopSpeaking(); activeLesson = null }
         LessonPlayer(
             lesson = active,
             endpoint = endpoint,
@@ -656,6 +664,7 @@ fun GameLessonsScreen(
     }
 
     if (showPhrasebook) {
+        BackHandler { showPhrasebook = false }
         Column(modifier.fillMaxSize()) {
             Row(Modifier.padding(start = 12.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { showPhrasebook = false }) { Icon(Icons.Default.ArrowBack, contentDescription = "Back to lesson path") }

@@ -207,7 +207,12 @@ fun LearnScreen(
                 )
                 Text("Tap a word to hear Mina say it 🔊", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
             }
-            items(words, key = { it.maltese }) { vocab ->
+            // Keys must be unique across the WHOLE LazyColumn: a
+            // sentence can repeat a word exactly (e.g. greetings
+            // word + sentence "Jien tajjeb, grazzi"), and duplicate
+            // keys crash the app when that item scrolls into view.
+            // Prefix by section to keep them distinct.
+            items(words, key = { "word-" + it.maltese }) { vocab ->
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.White),
@@ -237,7 +242,7 @@ fun LearnScreen(
                     Spacer(Modifier.height(4.dp))
                     Text("Example sentences", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                 }
-                items(sentences, key = { it.maltese }) { pair ->
+                items(sentences, key = { "sentence-" + it.maltese }) { pair ->
                     Card(
                         shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = Color(0xFFF4F8FB)),
@@ -363,7 +368,7 @@ fun GuidebookScreen(
                     }
                 }
             }
-            items(gameUnits, key = { it.id }) { unit ->
+            items(gameUnits, key = { "unit-" + it.id }) { unit ->
                 Card(
                     colors = CardDefaults.cardColors(containerColor = unit.color),
                     shape = RoundedCornerShape(18.dp),
@@ -493,7 +498,7 @@ fun AlphabetScreen(
                     }
                 }
             }
-            items(malteseAlphabet.chunked(2), key = { it.first().letter }) { pair ->
+            items(malteseAlphabet.chunked(2), key = { "letters-" + it.first().letter }) { pair ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     for (info in pair) {
                         val special = info.letter in listOf("Ċ", "Ġ", "GĦ", "Ħ", "Ż", "IE")

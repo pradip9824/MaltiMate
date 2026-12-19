@@ -14,6 +14,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -706,6 +707,13 @@ fun MaltiMateApp() {
             }
         }
     }
+    // Android back: from any non-Home tab go Home (games return to
+    // the tab they were opened from); on Home, back exits as normal.
+    // Overlays (lesson, Learn, call, a running game...) register
+    // their own BackHandler and close first.
+    BackHandler(enabled = tab != 0) {
+        tab = if (tab == 4) gamesReturnTab else 0
+    }
     var callSignal by remember { mutableIntStateOf(0) }
     var daySignal by remember { mutableIntStateOf(0) }
     Scaffold(containerColor = Pale, topBar = {
@@ -892,13 +900,21 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
                         if (segText.isNotBlank()) segs.add(SpeakSegment(so.optString("lang", "mt"), segText))
                     }
                 }
-                restored.add(ChatLine(o.optString("text"), o.optBoolean("fromUser"), o.optString("speak").takeIf { it.isNotBlank() }, segs))
+                val restoredText = o.optString("text")
+                if (restoredText.isNotBlank()) {
+                    restored.add(ChatLine(restoredText, o.optBoolean("fromUser"), o.optString("speak").takeIf { it.isNotBlank() }, segs))
+                }
             }
         } catch (e: Exception) { /* start fresh */ }
         if (restored.isEmpty()) restored.add(ChatLine(scenarioOpening("Free chat"), false))
         restored
     }
     val listState = rememberLazyListState()
+    // Open at the bottom showing the latest messages, like every
+    // chat app — not scrolled to the oldest message at the start.
+    LaunchedEffect(Unit) {
+        if (messages.isNotEmpty()) listState.scrollToItem(messages.size - 1)
+    }
     // Wake the (free, sleepy) AI server as soon as the chat opens,
     // so it is ready by the time the learner sends a message.
     LaunchedEffect(endpoint) {
@@ -922,6 +938,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         prefs.edit().putString("chat_history", arr.toString()).apply()
     }
     fun addLine(line: ChatLine, speakIt: Boolean = false) {
+        if (line.text.isBlank()) return
         messages.add(line)
         while (messages.size > 50) messages.removeAt(0)
         saveHistory()
@@ -1126,7 +1143,11 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         }
     }
     LaunchedEffect(inCall) {
-        if (inCall) onCallStarted()
+        if (inCall) {
+            onCallStarted()
+        } else if (messages.isNotEmpty()) {
+            listState.scrollToItem(messages.size - 1)
+        }
     }
     LaunchedEffect(callSignal) {
         if (callSignal > 0) {
@@ -1145,6 +1166,11 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         }
     }
     if (inCall) {
+        BackHandler {
+            stopSpeaking()
+            inCall = false
+            onCallEnded()
+        }
         CallScreen(
             endpoint = endpoint,
             mode = mode,

@@ -327,7 +327,7 @@ val Vocab.picture: String get() = emoji.ifBlank { vocabEmoji[maltese] ?: "" }
 // learner builds the other side from word chips.
 data class SentencePair(val maltese: String, val english: String)
 
-private val unitSentences: Map<String, List<SentencePair>> = mapOf(
+internal val unitSentences: Map<String, List<SentencePair>> = mapOf(
     "greetings" to listOf(
         SentencePair("Bonġu, kif int?", "Good morning, how are you?"),
         SentencePair("Jien tajjeb, grazzi", "I am fine, thanks"),
@@ -408,7 +408,7 @@ private val unitSentences: Map<String, List<SentencePair>> = mapOf(
     )
 )
 
-private val gameLessons: List<GameLesson> = gameUnits.flatMap { unit ->
+internal val gameLessons: List<GameLesson> = gameUnits.flatMap { unit ->
     (0..2).map { i ->
         GameLesson(
             id = "${unit.id}-${i + 1}",
@@ -420,7 +420,7 @@ private val gameLessons: List<GameLesson> = gameUnits.flatMap { unit ->
 }
 
 /** Items a lesson draws from: first half, second half, then everything. */
-private fun itemsFor(lesson: GameLesson): List<Vocab> {
+internal fun itemsFor(lesson: GameLesson): List<Vocab> {
     val items = lesson.unit.items
     return when (lesson.indexInUnit) {
         0 -> items.take(6)
@@ -563,8 +563,79 @@ fun GameLessonsScreen(
     modifier: Modifier = Modifier
 ) {
     var activeLesson by remember { mutableStateOf<GameLesson?>(null) }
+    var learnLesson by remember { mutableStateOf<GameLesson?>(null) }
+    var showGuidebook by remember { mutableStateOf(false) }
+    var guideUnit by remember { mutableStateOf<GameUnit?>(null) }
+    var showAlphabet by remember { mutableStateOf(false) }
     var showPhrasebook by remember { mutableStateOf(false) }
     var attemptSeed by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    val currentId = gameLessons.firstOrNull { it.id !in completedIds }?.id
+
+    // Learn first: tapping a lesson opens its teaching screen, then
+    // "Start exercises" begins the lesson player.
+    val learning = learnLesson
+    if (learning != null) {
+        LearnScreen(
+            unit = learning.unit,
+            lesson = learning,
+            speak = speak,
+            stopSpeaking = stopSpeaking,
+            onStartExercises = {
+                attemptSeed = System.currentTimeMillis()
+                activeLesson = learning
+                learnLesson = null
+            },
+            onPractice = null,
+            onBack = { learnLesson = null },
+            modifier = modifier
+        )
+        return
+    }
+
+    if (showAlphabet) {
+        AlphabetScreen(
+            speak = speak,
+            stopSpeaking = stopSpeaking,
+            onBack = { showAlphabet = false },
+            modifier = modifier
+        )
+        return
+    }
+
+    val guide = guideUnit
+    if (guide != null) {
+        val unitLessons = gameLessons.filter { it.unit.id == guide.id }
+        val practiceLesson = unitLessons.firstOrNull { it.id == currentId }
+            ?: unitLessons.firstOrNull { it.id in completedIds }
+        LearnScreen(
+            unit = guide,
+            lesson = null,
+            speak = speak,
+            stopSpeaking = stopSpeaking,
+            onStartExercises = null,
+            onPractice = practiceLesson?.let { lesson ->
+                {
+                    guideUnit = null
+                    showGuidebook = false
+                    learnLesson = lesson
+                }
+            },
+            onBack = { guideUnit = null },
+            modifier = modifier
+        )
+        return
+    }
+
+    if (showGuidebook) {
+        GuidebookScreen(
+            onUnit = { guideUnit = it },
+            onAlphabet = { showAlphabet = true },
+            onBack = { showGuidebook = false },
+            modifier = modifier
+        )
+        return
+    }
 
     val active = activeLesson
     if (active != null) {
@@ -593,7 +664,6 @@ fun GameLessonsScreen(
         return
     }
 
-    val currentId = gameLessons.firstOrNull { it.id !in completedIds }?.id
     // With 36 lessons the path is long: open scrolled to the current
     // lesson. Item layout: header, then per unit a header + 3 lessons.
     val pathState = rememberLazyListState()
@@ -645,6 +715,23 @@ fun GameLessonsScreen(
                 ) {
                     Text("🎮  Mini-games — Lightning, Memory & Falling Words", fontWeight = FontWeight.Bold)
                 }
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { showGuidebook = true },
+                        modifier = Modifier.weight(1f).height(52.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1CB0F6))
+                    ) {
+                        Text("📖  Learn", fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = { showAlphabet = true },
+                        modifier = Modifier.weight(1f).height(52.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF101B2D))
+                    ) {
+                        Text("🔤  Alphabet", fontWeight = FontWeight.Bold)
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
             }
             for (unit in gameUnits) {
@@ -681,10 +768,8 @@ fun GameLessonsScreen(
                             isCurrent = isCurrent,
                             locked = locked,
                             onClick = {
-                                if (!locked) {
-                                    attemptSeed = System.currentTimeMillis()
-                                    activeLesson = lesson
-                                }
+                                // Learn first, then exercises.
+                                if (!locked) learnLesson = lesson
                             }
                         )
                         Spacer(Modifier.width(14.dp))

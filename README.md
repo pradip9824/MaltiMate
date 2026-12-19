@@ -1,6 +1,6 @@
 # MaltiMate — Android project
 
-A Maltese-learning Android app with **Mina**, a TalkPal/AirLearn-style conversation tutor. It includes a Compose UI, 20 practical lesson cards, local progress tracking, Android speech-to-text input, natural Maltese neural-voice playback, scenario roleplays (café, bus, work, shopping, doctor, small talk), Beginner/Intermediate levels, an auto-speak voice loop, a **live voice call** with Mina (continuous listen → reply → speak, with tap-to-interrupt), saved chat history, and a built-in **offline tutor** so Mina answers usefully with no server at all. An optional backend enables full AI chat.
+A Maltese-learning Android app with **Mina**, a TalkPal/AirLearn-style conversation tutor, and **Fenku** 🐾 — a Kelb tal-Fenek (Pharaoh Hound, Malta's national dog) mascot who cheers you on through the lesson path, streaks and celebrations. It includes a Compose UI, 20 practical lesson cards, local progress tracking, Android speech-to-text input, natural Maltese neural-voice playback, scenario roleplays (café, bus, work, shopping, doctor, small talk), Beginner/Intermediate levels, an auto-speak voice loop, a **live voice call** with Mina (continuous listen → reply → speak, with tap-to-interrupt), saved chat history, and a built-in **offline tutor** so Mina answers usefully with no server at all. An optional backend enables full AI chat.
 
 ## Important capabilities and limits
 

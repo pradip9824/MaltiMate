@@ -420,6 +420,8 @@ fun GameLessonsScreen(
                 Text("Learn Maltese", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text("Finish a lesson to unlock the next. Earn XP, keep your streak!", color = Color.Gray)
                 Spacer(Modifier.height(10.dp))
+                FenkuSpeech("Ejja! 🐾 (Let's go — your next lesson is waiting!)", Modifier.fillMaxWidth(), fenkuSize = 72.dp)
+                Spacer(Modifier.height(6.dp))
             }
             for (unit in gameUnits) {
                 item(key = "unit-${unit.id}") {
@@ -462,6 +464,10 @@ fun GameLessonsScreen(
                             }
                         )
                         Spacer(Modifier.width(14.dp))
+                        if (isCurrent) {
+                            FenkuImage(size = 56.dp)
+                            Spacer(Modifier.width(8.dp))
+                        }
                         Column {
                             Text(
                                 lesson.title,
@@ -654,11 +660,11 @@ private fun LessonPlayer(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Text("💔", style = MaterialTheme.typography.displayLarge)
+                    FenkuImage(size = 130.dp, bounce = false)
                     Spacer(Modifier.height(12.dp))
                     Text("Out of hearts!", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "No problem — mistakes are how we learn. Try the lesson again when you're ready.",
+                        "Fenku says: \"Ma jimpurtax!\" (No problem!) Mistakes are how we learn. Try the lesson again when you're ready.",
                         color = Color.Gray, textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(24.dp))
@@ -676,10 +682,10 @@ private fun LessonPlayer(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Text("🎉", style = MaterialTheme.typography.displayLarge)
+                    FenkuImage(size = 150.dp, celebrate = true)
                     Spacer(Modifier.height(12.dp))
                     Text("Lesson complete!", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = Color(0xFF58CC02))
-                    Text("Tajjeb ħafna, Pradip!", color = Color.Gray)
+                    Text("Fenku is proud of you — \"Prosit!\" 🎉", color = Color.Gray)
                     Spacer(Modifier.height(24.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         EndStat("XP earned", "+$xpEarned", Color(0xFFFFC800), Modifier.weight(1f))

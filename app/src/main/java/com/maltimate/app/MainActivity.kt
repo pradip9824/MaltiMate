@@ -690,7 +690,8 @@ fun MaltiMateApp() {
         title = { Text("Merħba! 🇲🇹 Welcome to MaltiMate") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Learn Maltese with Mina, your AI tutor — she is built in and ready, no setup needed.")
+                FenkuSpeech("Jien Fenku! 🐾 (I'm Fenku, the Kelb tal-Fenek — Malta's dog!)", Modifier.fillMaxWidth(), fenkuSize = 72.dp)
+                Text("Learn Maltese with Mina, your AI tutor — she is built in and ready, no setup needed. Fenku will cheer you on.")
                 Text("🎮 Fun lessons with XP, hearts and a daily streak\n💬 Chat and roleplays (café, bus, work…)\n📞 Live voice call with Mina\n☀️ Talk about your normal day")
                 Text("Small daily steps. Real conversations.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
             }
@@ -720,13 +721,17 @@ fun MaltiMateApp() {
 @Composable fun HomeScreen(done: Int, streak: Int, xp: Int, onLessons: () -> Unit, onChat: () -> Unit, onCall: () -> Unit, onNormalDay: () -> Unit, onShare: () -> Unit, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Card(colors = CardDefaults.cardColors(containerColor = Navy), shape = RoundedCornerShape(24.dp)) {
-            Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("BONĠU!", color = Color(0xFFBFD0FF), fontWeight = FontWeight.Bold)
-                Text("Your 10-minute Maltese practice starts here.", color = Color.White, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text("Small daily steps. Real conversations.", color = Color(0xFFD8E1F2))
-                Button(onClick = onLessons, colors = ButtonDefaults.buttonColors(containerColor = Blue)) { Text("Start today's lesson"); Icon(Icons.Default.ArrowForward, null) }
+            Row(Modifier.fillMaxWidth().padding(22.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("BONĠU!", color = Color(0xFFBFD0FF), fontWeight = FontWeight.Bold)
+                    Text("Your 10-minute Maltese practice starts here.", color = Color.White, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("Small daily steps. Real conversations.", color = Color(0xFFD8E1F2))
+                    Button(onClick = onLessons, colors = ButtonDefaults.buttonColors(containerColor = Blue)) { Text("Start today's lesson"); Icon(Icons.Default.ArrowForward, null) }
+                }
+                FenkuImage(size = 104.dp)
             }
         }
+        FenkuSpeech(fenkuHomeLine(streak, done), Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             StatCard("Lessons done", done.toString(), Icons.Default.School, Modifier.weight(1f))
             StatCard("Day streak", streak.toString(), Icons.Default.LocalFireDepartment, Modifier.weight(1f))
@@ -1067,6 +1072,8 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     }
     Column(modifier.fillMaxSize().padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            FenkuImage(size = 44.dp, bounce = false)
+            Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
                 Text("Mina · AI Maltese tutor", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(if (endpoint.isBlank()) "Offline tutor" else "Mina AI is built in — ready to chat", color = Color.Gray, style = MaterialTheme.typography.bodySmall)

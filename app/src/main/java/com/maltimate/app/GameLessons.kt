@@ -856,6 +856,7 @@ private fun MatchExercise(exercise: Exercise, enabled: Boolean, onAnswer: (Boole
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BuildExercise(exercise: Exercise, enabled: Boolean, onAnswer: (Boolean, String, String) -> Unit) {
     val targetWords = remember {

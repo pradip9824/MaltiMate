@@ -288,9 +288,10 @@ private fun renderMarkdown(rawText: String): AnnotatedString = buildAnnotatedStr
     if (last < text.length) append(text.substring(last))
 }
 
-private val scenarios = listOf("Free chat", "Café", "Bus & transport", "Work", "Shopping", "Doctor", "Small talk")
+private val scenarios = listOf("Free chat", "☀️ Normal day", "Café", "Bus & transport", "Work", "Shopping", "Doctor", "Small talk")
 
 private fun scenarioOpening(mode: String): String = when (mode) {
+    "☀️ Normal day" -> "\"Bonġu!\" [bon-joo] (Good morning!) \"Kif raqadt?\" [keef ra-qadt] (How did you sleep?)\n\n\"X'se tagħmel illum?\" (What will you do today?)\n(Try answering:) \"Sejjer għax-xogħol\" [sey-yer ash-sho-ghol] (I'm going to work)."
     "Café" -> "Bonġu! Merħba fil-kafetterija. ☕\n\nWelcome to the café — I'm Mina, your waitress today. X'tixtieq tixrob? What would you like to drink?\nTry: \"Nixtieq kafè, jekk jogħġbok\" (I'd like a coffee, please)."
     "Bus & transport" -> "Bonġu! Jien is-sewwieq tal-karozza tal-linja. 🚌\n\nI'm the bus driver. Fejn trid tmur? Where do you want to go?\nTry: \"Biljett wieħed għall-Belt, jekk jogħġbok\" (One ticket to Valletta, please)."
     "Work" -> "Bonġu! Jien il-kollega tiegħek illum. 🧹\n\nI'm your work colleague today. Let's practise work Maltese. Lest biex nibdew? Ready to start?\nTry: \"Iva, lest\" (Yes, ready) or \"Għandi bżonn l-għajnuna\" (I need help)."
@@ -406,6 +407,7 @@ private fun offlineReply(message: String, mode: String, level: String): String {
                 "Work" -> "We're at work — try: \"Għandi bżonn l-għajnuna\" or \"Lest!\"."
                 "Shopping" -> "We're shopping — try asking: \"Kemm jiswa?\""
                 "Doctor" -> "We're at the doctor — try: \"Mhux qed inħossni tajjeb\"."
+                "☀️ Normal day" -> "Let's talk about your day — try: \"Inqum fis-sitta\" (I wake up at six) or \"Sejjer għax-xogħol\" (I'm going to work)."
                 "Small talk" -> "Let's chat — try: \"Kif int?\" or tell me about your day."
                 else -> "Try a starter chip, or ask \"How do you say water in Maltese?\""
             }
@@ -635,6 +637,7 @@ fun MaltiMateApp() {
         }
     }
     var callSignal by remember { mutableIntStateOf(0) }
+    var daySignal by remember { mutableIntStateOf(0) }
     Scaffold(containerColor = Pale, topBar = {
         TopAppBar(title = { Column { Text("MaltiMate 🇲🇹", fontWeight = FontWeight.Bold, color = Color.White); Text("Your Maltese learning companion", color = Color(0xFFCAD6EA), style = MaterialTheme.typography.labelSmall) } }, actions = { IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, null, tint = Color.White) } }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Navy))
     }, bottomBar = {
@@ -645,7 +648,7 @@ fun MaltiMateApp() {
         }
     }) { pad ->
         when (tab) {
-            0 -> HomeScreen(gameCompleted.size, streak, xp, { tab = 1 }, { tab = 2 }, { callSignal++; tab = 2 }, Modifier.padding(pad))
+            0 -> HomeScreen(gameCompleted.size, streak, xp, { tab = 1 }, { tab = 2 }, { callSignal++; tab = 2 }, { daySignal++; tab = 2 }, Modifier.padding(pad))
             1 -> GameLessonsScreen(
                 endpoint = endpoint,
                 speak = { segments, onDone -> speakNatural(segments, onDone) },
@@ -659,7 +662,7 @@ fun MaltiMateApp() {
                 },
                 modifier = Modifier.padding(pad)
             )
-            2 -> ChatScreen(endpoint, { segments, onDone -> speakNatural(segments, onDone) }, { stopSpeaking() }, callSignal, { callSignal = 0 }, Modifier.padding(pad))
+            2 -> ChatScreen(endpoint, { segments, onDone -> speakNatural(segments, onDone) }, { stopSpeaking() }, callSignal, { callSignal = 0 }, daySignal, { daySignal = 0 }, Modifier.padding(pad))
             else -> ProgressScreen(gameCompleted.size, streak, xp, Modifier.padding(pad))
         }
     }
@@ -677,7 +680,7 @@ fun MaltiMateApp() {
     }, confirmButton = { TextButton(onClick = { prefs.edit().putString("endpoint", endpoint.trim()).putString("voice", voice).apply(); showSettings = false }) { Text("Save") } }, dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel") } })
 }
 
-@Composable fun HomeScreen(done: Int, streak: Int, xp: Int, onLessons: () -> Unit, onChat: () -> Unit, onCall: () -> Unit, modifier: Modifier = Modifier) {
+@Composable fun HomeScreen(done: Int, streak: Int, xp: Int, onLessons: () -> Unit, onChat: () -> Unit, onCall: () -> Unit, onNormalDay: () -> Unit, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Card(colors = CardDefaults.cardColors(containerColor = Navy), shape = RoundedCornerShape(24.dp)) {
             Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -694,6 +697,7 @@ fun MaltiMateApp() {
         }
         Text("Continue learning", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Card(onClick = onChat, colors = CardDefaults.cardColors(containerColor = Color.White)) { Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(48.dp).background(Color(0xFFE9EEFF), CircleShape), contentAlignment = Alignment.Center) { Text("👩🏻‍🏫", style = MaterialTheme.typography.headlineSmall) }; Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text("Talk with Mina", fontWeight = FontWeight.Bold); Text("Roleplays, voice chat and corrections with your tutor", style = MaterialTheme.typography.bodySmall, color = Color.Gray) }; Icon(Icons.Default.ChevronRight, null) } }
+        Card(onClick = onNormalDay, colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3D6))) { Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(48.dp).background(Color(0xFFFFE3A3), CircleShape), contentAlignment = Alignment.Center) { Text("☀️", style = MaterialTheme.typography.headlineSmall) }; Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text("Talk about your day", fontWeight = FontWeight.Bold); Text("Normal day conversation with Mina — morning to night", style = MaterialTheme.typography.bodySmall, color = Color.Gray) }; Icon(Icons.Default.ChevronRight, null) } }
         Button(onClick = onCall, modifier = Modifier.fillMaxWidth().height(56.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E9E6A))) {
             Icon(Icons.Default.Call, contentDescription = null)
             Spacer(Modifier.width(10.dp))
@@ -727,7 +731,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
-@Composable fun ChatScreen(endpoint: String, speak: (List<SpeakSegment>, () -> Unit) -> Unit, stopSpeaking: () -> Unit, callSignal: Int, onCallSignalConsumed: () -> Unit, modifier: Modifier = Modifier) {
+@Composable fun ChatScreen(endpoint: String, speak: (List<SpeakSegment>, () -> Unit) -> Unit, stopSpeaking: () -> Unit, callSignal: Int, onCallSignalConsumed: () -> Unit, daySignal: Int, onDaySignalConsumed: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("maltimate", 0) }
     val scope = rememberCoroutineScope()
@@ -992,6 +996,16 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         if (callSignal > 0) {
             onCallSignalConsumed()
             startCall()
+        }
+    }
+    LaunchedEffect(daySignal) {
+        if (daySignal > 0) {
+            onDaySignalConsumed()
+            if (mode != "☀️ Normal day") {
+                mode = "☀️ Normal day"
+                prefs.edit().putString("chat_mode", mode).apply()
+            }
+            addLine(ChatLine(scenarioOpening("☀️ Normal day"), false), speakIt = true)
         }
     }
     if (inCall) {
@@ -1558,7 +1572,7 @@ fun CallScreen(
 }
 
 @Composable fun ProgressScreen(done: Int, streak: Int, xp: Int, modifier: Modifier = Modifier) {
-    val total = 36
+    val total = 39
     Column(modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Your progress", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Card(colors = CardDefaults.cardColors(containerColor = Color.White)) { Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("Learning journey", fontWeight = FontWeight.Bold); Text("$done of $total game lessons completed", style = MaterialTheme.typography.headlineMedium, color = Blue, fontWeight = FontWeight.Bold); LinearProgressIndicator(progress = { (done.coerceAtMost(total).toFloat() / total) }, modifier = Modifier.fillMaxWidth()); Text("${done.coerceAtMost(total)} of $total lessons completed", color = Color.Gray) } }

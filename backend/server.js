@@ -398,7 +398,7 @@ app.post('/transcribe', async (req, res) => {
 
 app.get('/health', (_req, res) => {
   const provider = pickProvider();
-  res.json({ ok: true, service: 'MaltiMate AI', version: '1.5.0', provider: provider || 'none', model: provider ? (lastWorkingModel.get(provider) || null) : null });
+  res.json({ ok: true, service: 'MaltiMate AI', version: '1.8.0', provider: provider || 'none', model: provider ? (lastWorkingModel.get(provider) || null) : null });
 });
 
 app.post('/chat', async (req, res) => {
@@ -420,7 +420,9 @@ app.post('/chat', async (req, res) => {
       content: String(m.content ?? '').slice(0, 3000)
     })) : [];
 
-    const scenarioLine = mode && mode !== 'Free chat'
+    const scenarioLine = mode.includes('Normal day')
+      ? 'The learner chose the "Normal day" conversation. Have a friendly everyday conversation walking through a normal day in Malta — waking up, breakfast, work, the bus, lunch, evening, and plans for tomorrow. Ask simple questions about the learner\'s real day (what time they woke up, what they ate, how work was, what they will do tomorrow) and teach everyday routine phrases as they come up, e.g. "Inqum fis-sitta" (I wake up at six), "Sejjer għax-xogħol" (I\'m going to work), "X\'għamilt illum?" (What did you do today?), "Il-lejl it-tajjeb" (Good night). Move through the day in order, one small step at a time.'
+      : mode && mode !== 'Free chat'
       ? `The learner chose the "${mode}" roleplay scenario. Stay in character for that scenario (e.g. waitress in a café, bus driver, shopkeeper, doctor, work colleague) while still teaching. Keep the roleplay moving like a real conversation in Malta.`
       : 'This is free conversation practice. Follow the learner\'s topics and steer gently toward everyday life in Malta (shops, work, transport, social).';
     const levelLine = level === 'Intermediate'

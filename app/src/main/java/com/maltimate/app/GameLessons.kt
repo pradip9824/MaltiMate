@@ -222,6 +222,22 @@ private val gameUnits = listOf(
         Vocab("Niekol", "nee-kol", "I eat"),
         Vocab("Nixrob", "nish-rob", "I drink"),
         Vocab("Kif tħossok?", "keef thoss-ok", "How do you feel?")
+    )),
+    GameUnit("normalday", "Normal Day", "Talk about your everyday life", Color(0xFFF39C12), "☀️", listOf(
+        Vocab("Bonġu, kif raqadt?", "bon-joo, keef ra-qadt", "Good morning, how did you sleep?"),
+        Vocab("Inqum fis-sitta", "in-qoom fis-sit-ta", "I wake up at six"),
+        Vocab("Nixrob kafè", "nish-rob ka-feh", "I have coffee"),
+        Vocab("Sejjer għax-xogħol", "sey-yer ash-sho-ghol", "I'm going to work"),
+        Vocab("X'għamilt illum?", "sh'a-milt il-loom", "What did you do today?"),
+        Vocab("Kilt?", "kilt", "Did you eat?"),
+        Vocab("Għajjien ħafna", "ay-yeen haf-na", "Very tired"),
+        Vocab("Sejjer id-dar", "sey-yer id-daar", "I'm going home"),
+        Vocab("Nara t-televiżjoni", "na-ra t-te-le-viz-yo-nee", "I watch TV"),
+        Vocab("Il-lejl it-tajjeb", "il-leyl it-tay-yeb", "Good night"),
+        Vocab("Narak għada", "na-rak aa-da", "See you tomorrow"),
+        Vocab("Kif kien il-jum tiegħek?", "keef keen il-yoom tee-ek", "How was your day?"),
+        Vocab("Kollox sew", "kol-losh sew", "All good"),
+        Vocab("Ma tantx", "ma tantsh", "Not really")
     ))
 )
 

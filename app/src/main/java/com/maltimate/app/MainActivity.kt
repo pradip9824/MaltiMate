@@ -754,6 +754,7 @@ fun MaltiMateApp() {
                 speak = { segments, onDone -> speakNatural(segments, onDone) },
                 stopSpeaking = { stopSpeaking() },
                 onBack = { tab = gamesReturnTab },
+                onGoToLessons = { tab = 1 },
                 onGameFinished = { earned -> awardPracticeXp(earned); checkAchievements() },
                 modifier = Modifier.padding(pad)
             )

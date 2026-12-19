@@ -31,8 +31,9 @@ import kotlin.random.Random
 
 // ---------- Mini-games ----------
 // Lightning Round, Memory Pairs and Falling Words. All offline,
-// using vocab from units the learner has unlocked. XP and streak
-// integrate with lessons; best scores persist locally.
+// using only vocab from lessons the learner has completed, so
+// games never quiz words that haven't been taught yet. XP and
+// streak integrate with lessons; best scores persist locally.
 
 private enum class MiniGame { Lightning, Memory, Falling }
 
@@ -41,18 +42,18 @@ private val GameBlue = Color(0xFF1CB0F6)
 private val GameRed = Color(0xFFFF4B4B)
 private val GameNavy = Color(0xFF101B2D)
 
-/** Vocab from unlocked units: up to and including the current unit. */
-private fun gameVocabPool(completedIds: Set<String>): List<Vocab> {
-    if (completedIds.isEmpty()) {
-        return gameUnits.take(2).flatMap { it.items }
-    }
-    val currentUnitIndex = gameUnits.indexOfFirst { unit ->
-        (1..3).any { "${unit.id}-$it" !in completedIds }
-    }
-    val lastUnlocked = if (currentUnitIndex == -1) gameUnits.lastIndex else currentUnitIndex
-    return gameUnits.take(lastUnlocked + 1).flatMap { it.items }
-        .distinctBy { it.english.lowercase() }
-}
+/**
+ * Vocab the learner has actually been taught: the union of
+ * itemsFor(lesson) over COMPLETED lessons only, deduped by
+ * Maltese text. Unlocked-but-not-completed lessons contribute
+ * nothing, so games never quiz unknown words. The pool grows
+ * automatically as more lessons are completed.
+ */
+private fun gameVocabPool(completedIds: Set<String>): List<Vocab> =
+    gameLessons
+        .filter { it.id in completedIds }
+        .flatMap { itemsFor(it) }
+        .distinctBy { it.maltese.lowercase() }
 
 private data class GameQuestion(val item: Vocab, val options: List<String>)
 
@@ -60,8 +61,12 @@ private fun nextQuestion(pool: List<Vocab>, random: Random, avoid: Vocab?): Game
     var item = pool.random(random)
     var guard = 0
     while (item == avoid && guard++ < 10) item = pool.random(random)
+    // Distractors come only from the learned pool too; with a
+    // small pool this simply yields fewer than 4 options.
     val distractors = pool.filter { it != item }
-        .map { it.english }.distinct().shuffled(random).take(3)
+        .map { it.english }
+        .filter { !it.equals(item.english, ignoreCase = true) }
+        .distinct().shuffled(random).take(3)
     return GameQuestion(item, (distractors + item.english).shuffled(random))
 }
 
@@ -71,6 +76,7 @@ fun GamesScreen(
     speak: (List<SpeakSegment>, () -> Unit) -> Unit,
     stopSpeaking: () -> Unit,
     onBack: () -> Unit,
+    onGoToLessons: () -> Unit,
     onGameFinished: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -101,11 +107,13 @@ fun GamesScreen(
     }
     when (val game = activeGame) {
         null -> GamesHub(
+            poolSize = pool.size,
             bestLightning = prefs.getInt("best_lightning", 0),
             bestMemoryMoves = prefs.getInt("best_memory_moves", 0),
             bestMemoryTime = prefs.getInt("best_memory_time", 0),
             bestFalling = prefs.getInt("best_falling", 0),
             onBack = onBack,
+            onGoToLessons = onGoToLessons,
             onPlay = { play(it) },
             modifier = modifier
         )
@@ -139,11 +147,13 @@ fun GamesScreen(
 
 @Composable
 private fun GamesHub(
+    poolSize: Int,
     bestLightning: Int,
     bestMemoryMoves: Int,
     bestMemoryTime: Int,
     bestFalling: Int,
     onBack: () -> Unit,
+    onGoToLessons: () -> Unit,
     onPlay: (MiniGame) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -157,8 +167,30 @@ private fun GamesHub(
             }
             Text("🎮 Mini-games", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         }
+        if (poolSize == 0) {
+            // No completed lessons yet: never quiz unlearned words.
+            FenkuSpeech(
+                "Complete your first lesson to unlock games with your learned words! 🐾",
+                Modifier.fillMaxWidth(), fenkuSize = 96.dp
+            )
+            Button(
+                onClick = onGoToLessons,
+                modifier = Modifier.fillMaxWidth().height(54.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = GameGreen)
+            ) {
+                Icon(Icons.Default.MenuBook, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Go to lessons", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            }
+            Text(
+                "Games only use words from lessons you have finished, so every word will be one you know. Your best scores are saved for when you return.",
+                color = Color.Gray, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+            return@Column
+        }
         FenkuSpeech(
-            "Ejja nilagħbu! 🐾 (Let's play! Words from your unlocked lessons, bonus XP for every game.)",
+            "Ejja nilagħbu! 🐾 (Let's play! Playing with $poolSize ${if (poolSize == 1) "word" else "words"} you've learned, bonus XP for every game.)",
             Modifier.fillMaxWidth(), fenkuSize = 76.dp
         )
         GameCard(
@@ -459,6 +491,8 @@ private fun MemoryGame(
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("maltimate", 0) }
     val cards = remember {
+        // Up to 6 pairs, fewer when the learned pool is smaller —
+        // never top up with unlearned words.
         val items = pool.distinctBy { it.english.lowercase() }
             .distinctBy { it.maltese.lowercase() }
             .shuffled().take(6)
@@ -531,13 +565,14 @@ private fun MemoryGame(
             Text("Moves $moves · ${seconds}s", fontWeight = FontWeight.ExtraBold, color = Color(0xFF7B4BA6))
         }
         if (won) {
-            val stars = when { moves <= 9 -> 3; moves <= 12 -> 2; else -> 1 }
+            val pairCount = cards.size / 2
+            val stars = when { moves <= pairCount + 3 -> 3; moves <= pairCount * 2 -> 2; else -> 1 }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 GameResults(
                     title = "You matched them all!",
                     scoreLine = "⭐".repeat(stars) + "  $moves moves · ${seconds}s",
                     detail = "Best: ${prefs.getInt("best_memory_moves", 0)} moves" +
-                        if (moves <= 12) "\n🃏 Memory Master badge territory!" else "",
+                        if (pairCount >= 6 && moves <= 12) "\n🃏 Memory Master badge territory!" else "",
                     xpEarned = memoryXp(moves),
                     newBest = newBest,
                     onPlayAgain = onPlayAgain,
@@ -546,7 +581,7 @@ private fun MemoryGame(
             }
         } else {
             Text(
-                "Match each Maltese word with its English meaning. Pairs found: ${matched.size / 2}/6",
+                "Match each Maltese word with its English meaning. Pairs found: ${matched.size / 2}/${cards.size / 2}",
                 color = Color.Gray, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )

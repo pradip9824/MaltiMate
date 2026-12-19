@@ -119,6 +119,11 @@ function retagSegments(segments) {
       // keep the model's tag.
       if (seg.lang === 'mt' && en >= 4 && en > mt + 2) lang = 'en';
       if (seg.lang === 'en' && mt >= 4 && mt > en + 2) lang = 'mt';
+      // Very short sentences: a single known word decides
+      // (e.g. "Correction:" alone, or "Grazzi!").
+      const wordCount = (sentence.match(/[\p{L}]+/gu) || []).length;
+      if (wordCount <= 2 && en > mt) lang = 'en';
+      if (wordCount <= 2 && mt > en) lang = 'mt';
       push(lang, sentence);
     }
   }

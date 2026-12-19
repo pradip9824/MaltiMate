@@ -14,6 +14,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -881,6 +883,13 @@ private fun LessonPlayer(
     var finished by remember { mutableStateOf(false) }
     var elapsed by remember { mutableIntStateOf(0) }
     var awarded by remember { mutableStateOf(false) }
+    // Check action registered by exercises that need one (picture,
+    // translate, build). It lives in the fixed bottom bar so it can
+    // never be pushed below the fold by tall exercise content.
+    // Keyed by exercise uid so a stale registration is never used.
+    var checkUid by remember { mutableStateOf<String?>(null) }
+    var checkEnabled by remember { mutableStateOf(false) }
+    var checkAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val tones = remember { ToneGenerator(AudioManager.STREAM_MUSIC, 60) }
     val currentSpeak by rememberUpdatedState(speak)
     val currentStop by rememberUpdatedState(stopSpeaking)
@@ -1022,23 +1031,51 @@ private fun LessonPlayer(
                 if (exercise != null) {
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         key(exercise.uid) {
-                            ExerciseView(
-                                exercise = exercise,
-                                endpoint = endpoint,
-                                speak = currentSpeak,
-                                stopSpeaking = currentStop,
-                                enabled = feedback == null,
-                                onAnswer = { correct, correctAnswer, note ->
-                                    answer(exercise, correct, correctAnswer, note)
-                                }
-                            )
+                            Column(
+                                Modifier.fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(bottom = 12.dp)
+                            ) {
+                                ExerciseView(
+                                    exercise = exercise,
+                                    endpoint = endpoint,
+                                    speak = currentSpeak,
+                                    stopSpeaking = currentStop,
+                                    enabled = feedback == null,
+                                    onAnswer = { correct, correctAnswer, note ->
+                                        answer(exercise, correct, correctAnswer, note)
+                                    },
+                                    onCheckReady = { enabledNow, action ->
+                                        checkUid = exercise.uid
+                                        checkEnabled = enabledNow
+                                        checkAction = action
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
+        // Fixed bottom action bar: feedback after checking, otherwise
+        // the Check button for exercises that need one. Always visible
+        // above the tab bar, never below the fold.
+        val currentExercise = queue.getOrNull(index)
+        if (feedback == null && !finished && !outOfHearts &&
+            currentExercise != null && checkUid == currentExercise.uid && checkAction != null
+        ) {
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = { checkAction?.invoke() },
+                enabled = checkEnabled,
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF58CC02))
+            ) { Text("Check", fontWeight = FontWeight.Bold, fontSize = 17.sp) }
+        }
+
         feedback?.let { fb ->
+            Spacer(Modifier.height(10.dp))
             Surface(
                 color = if (fb.correct) Color(0xFFD7FFB8) else Color(0xFFFFDFE0),
                 shape = RoundedCornerShape(18.dp),
@@ -1097,7 +1134,8 @@ private fun ExerciseView(
     speak: (List<SpeakSegment>, () -> Unit) -> Unit,
     stopSpeaking: () -> Unit,
     enabled: Boolean,
-    onAnswer: (Boolean, String, String) -> Unit
+    onAnswer: (Boolean, String, String) -> Unit,
+    onCheckReady: (Boolean, (() -> Unit)?) -> Unit = { _, _ -> }
 ) {
     when (exercise.type) {
         ExerciseType.Meaning -> ChoiceExercise(
@@ -1138,10 +1176,10 @@ private fun ExerciseView(
             }
         }
         ExerciseType.Match -> MatchExercise(exercise, enabled, onAnswer)
-        ExerciseType.Build -> BuildExercise(exercise, enabled, onAnswer)
+        ExerciseType.Build -> BuildExercise(exercise, enabled, onAnswer, onCheckReady)
         ExerciseType.Speaking -> SpeakingExercise(exercise, endpoint, speak, stopSpeaking, enabled, onAnswer)
-        ExerciseType.Picture -> PictureExercise(exercise, speak, enabled, onAnswer)
-        ExerciseType.Translate -> TranslateExercise(exercise, speak, enabled, onAnswer)
+        ExerciseType.Picture -> PictureExercise(exercise, speak, enabled, onAnswer, onCheckReady)
+        ExerciseType.Translate -> TranslateExercise(exercise, speak, enabled, onAnswer, onCheckReady)
     }
 }
 
@@ -1209,9 +1247,23 @@ private fun PictureExercise(
     exercise: Exercise,
     speak: (List<SpeakSegment>, () -> Unit) -> Unit,
     enabled: Boolean,
-    onAnswer: (Boolean, String, String) -> Unit
+    onAnswer: (Boolean, String, String) -> Unit,
+    onCheckReady: (Boolean, (() -> Unit)?) -> Unit
 ) {
     var picked by remember { mutableStateOf<Vocab?>(null) }
+    // Check lives in the lesson player's fixed bottom bar.
+    LaunchedEffect(enabled, picked) {
+        onCheckReady(enabled && picked != null) {
+            val chosen = picked
+            if (chosen != null) {
+                onAnswer(
+                    chosen.maltese == exercise.item.maltese,
+                    "\"${exercise.item.maltese}\" = ${exercise.item.english} ${exercise.item.picture}",
+                    ""
+                )
+            }
+        }
+    }
     LaunchedEffect(exercise.uid) {
         speak(listOf(SpeakSegment("mt", exercise.item.maltese))) {}
     }
@@ -1259,7 +1311,7 @@ private fun PictureExercise(
                             else -> Color.White
                         },
                         shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier.weight(1f).height(158.dp)
+                        modifier = Modifier.weight(1f).height(132.dp)
                             .border(2.dp, borderColor, RoundedCornerShape(18.dp))
                             .clickable(enabled = enabled) { picked = option }
                     ) {
@@ -1268,7 +1320,7 @@ private fun PictureExercise(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
-                            Text(option.picture, fontSize = 64.sp)
+                            Text(option.picture, fontSize = 52.sp)
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 option.english,
@@ -1282,19 +1334,6 @@ private fun PictureExercise(
                 if (rowItems.size == 1) Spacer(Modifier.weight(1f))
             }
         }
-        Button(
-            onClick = {
-                val chosen = picked ?: return@Button
-                onAnswer(
-                    chosen.maltese == exercise.item.maltese,
-                    "\"${exercise.item.maltese}\" = ${exercise.item.english} ${exercise.item.picture}",
-                    ""
-                )
-            },
-            enabled = enabled && picked != null,
-            modifier = Modifier.fillMaxWidth().height(54.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF58CC02))
-        ) { Text("Check", fontWeight = FontWeight.Bold) }
     }
 }
 
@@ -1304,13 +1343,21 @@ private fun TranslateExercise(
     exercise: Exercise,
     speak: (List<SpeakSegment>, () -> Unit) -> Unit,
     enabled: Boolean,
-    onAnswer: (Boolean, String, String) -> Unit
+    onAnswer: (Boolean, String, String) -> Unit,
+    onCheckReady: (Boolean, (() -> Unit)?) -> Unit
 ) {
     val sentence = exercise.sentence ?: return
     val source = if (exercise.translateToEnglish) sentence.maltese else sentence.english
     val target = if (exercise.translateToEnglish) sentence.english else sentence.maltese
     val sourceLang = if (exercise.translateToEnglish) "mt" else "en"
     var selected by remember { mutableStateOf<List<Int>>(emptyList()) }
+    LaunchedEffect(enabled, selected) {
+        onCheckReady(enabled && selected.isNotEmpty()) {
+            val built = selected.joinToString(" ") { exercise.chips[it] }
+            val correct = normalizeSpeech(built) == normalizeSpeech(target)
+            onAnswer(correct, target, "")
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Translate this sentence", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -1401,17 +1448,6 @@ private fun TranslateExercise(
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Button(
-            onClick = {
-                val built = selected.joinToString(" ") { exercise.chips[it] }
-                val correct = normalizeSpeech(built) == normalizeSpeech(target)
-                onAnswer(correct, target, "")
-            },
-            enabled = enabled && selected.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth().height(54.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF58CC02))
-        ) { Text("Check", fontWeight = FontWeight.Bold) }
     }
 }
 
@@ -1517,7 +1553,7 @@ private fun MatchExercise(exercise: Exercise, enabled: Boolean, onAnswer: (Boole
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BuildExercise(exercise: Exercise, enabled: Boolean, onAnswer: (Boolean, String, String) -> Unit) {
+private fun BuildExercise(exercise: Exercise, enabled: Boolean, onAnswer: (Boolean, String, String) -> Unit, onCheckReady: (Boolean, (() -> Unit)?) -> Unit) {
     val targetWords = remember {
         exercise.item.maltese.trim().trimEnd('?', '!').split(" ").filter { it.isNotBlank() }
     }
@@ -1528,6 +1564,13 @@ private fun BuildExercise(exercise: Exercise, enabled: Boolean, onAnswer: (Boole
         (targetWords + distractors).shuffled()
     }
     var selected by remember { mutableStateOf<List<Int>>(emptyList()) }
+    LaunchedEffect(enabled, selected) {
+        onCheckReady(enabled && selected.isNotEmpty()) {
+            val built = selected.joinToString(" ") { chips[it] }
+            val correct = normalizeSpeech(built) == normalizeSpeech(targetWords.joinToString(" "))
+            onAnswer(correct, "\"${exercise.item.maltese}\"", "")
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Build the sentence", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -1580,17 +1623,6 @@ private fun BuildExercise(exercise: Exercise, enabled: Boolean, onAnswer: (Boole
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Button(
-            onClick = {
-                val built = selected.joinToString(" ") { chips[it] }
-                val correct = normalizeSpeech(built) == normalizeSpeech(targetWords.joinToString(" "))
-                onAnswer(correct, "\"${exercise.item.maltese}\"", "")
-            },
-            enabled = enabled && selected.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth().height(54.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF58CC02))
-        ) { Text("Check", fontWeight = FontWeight.Bold) }
     }
 }
 

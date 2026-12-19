@@ -206,7 +206,9 @@ app.post('/chat', async (req, res) => {
         break;
       }
       failure = result;
-      if (result.status !== 404) break;
+      // 404 = model gone for this key; 429 = that model's free quota
+      // is exhausted, another model may still have quota left.
+      if (result.status !== 404 && result.status !== 429) break;
       // This model is gone for this key; forget it if it was the cached one.
       if (lastWorkingModel.get(providerName) === model) lastWorkingModel.delete(providerName);
       console.error('Model not available, trying next', providerName, model, result.status);

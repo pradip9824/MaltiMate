@@ -77,18 +77,63 @@ function stripMarkdown(text) {
     .trim();
 }
 
-// Split the model's reply into the visible text and the spoken Maltese line.
+// Parse a SAY line into language-tagged segments the app speaks in
+// order, e.g. "[mt]Bonġu! [en]Good morning!" ->
+// [{lang:'mt',text:'Bonġu!'}, {lang:'en',text:'Good morning!'}].
+// Robust to a model that forgets tags (single Maltese segment),
+// drops empty segments, merges neighbours in the same language and
+// caps the total spoken length.
+function parseSpeakSegments(sayText) {
+  const cleaned = stripMarkdown(String(sayText || ''));
+  const parts = cleaned.split(/\[(mt|en)\]/i);
+  // split() with a capture group gives [prefix, lang, text, lang, text, ...]
+  const segments = [];
+  const push = (lang, text) => {
+    const t = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!t) return;
+    const last = segments[segments.length - 1];
+    if (last && last.lang === lang) last.text += ' ' + t;
+    else segments.push({ lang, text: t });
+  };
+  if (parts.length === 1) {
+    push('mt', parts[0]);
+  } else {
+    push('mt', parts[0]); // any untagged prefix: assume Maltese
+    for (let i = 1; i + 1 < parts.length; i += 2) {
+      push(parts[i].toLowerCase(), parts[i + 1]);
+    }
+  }
+  // Cap total spoken length at ~1200 characters.
+  let budget = 1200;
+  const capped = [];
+  for (const seg of segments) {
+    if (budget <= 0) break;
+    const text = seg.text.slice(0, budget).trim();
+    if (text) capped.push({ lang: seg.lang, text });
+    budget -= seg.text.length + 1;
+  }
+  return capped;
+}
+
+// Split the model's reply into the visible text and the spoken
+// version (Maltese + English segments). `speak` stays as plain joined
+// text for older app versions; `speakSegments` carries the languages.
 function splitSpeak(raw) {
   const text = String(raw || '').trim();
   const lines = text.split('\n');
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const m = lines[i].trim().match(/^SAY:\s*(.+)$/i);
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].trim().match(/^SAY:\s*(.*)$/i);
     if (m) {
-      const reply = lines.slice(0, i).join('\n').trim() || stripMarkdown(m[1]);
-      return { reply, speak: stripMarkdown(m[1]).slice(0, 1000) };
+      // Join any wrapped continuation lines into the SAY text.
+      const sayText = [m[1], ...lines.slice(i + 1)].join(' ');
+      const speakSegments = parseSpeakSegments(sayText);
+      const speak = speakSegments.map(seg => seg.text).join(' ');
+      const reply = lines.slice(0, i).join('\n').trim() || speak;
+      return { reply, speak, speakSegments };
     }
   }
-  return { reply: text, speak: stripMarkdown(text).slice(0, 1000) };
+  const speakSegments = parseSpeakSegments(text);
+  return { reply: text, speak: speakSegments.map(seg => seg.text).join(' '), speakSegments };
 }
 
 
@@ -107,8 +152,8 @@ async function geminiChat(apiKey, model, system, history, message) {
     contents
   };
   const configs = [
-    { temperature: 0.5, maxOutputTokens: 700, thinkingConfig: { thinkingBudget: 0 } },
-    { temperature: 0.5, maxOutputTokens: 700 }
+    { temperature: 0.5, maxOutputTokens: 1000, thinkingConfig: { thinkingBudget: 0 } },
+    { temperature: 0.5, maxOutputTokens: 1000 }
   ];
   let last = { ok: false, status: 0, text: '', data: {} };
   for (const generationConfig of configs) {
@@ -130,7 +175,7 @@ async function geminiChat(apiKey, model, system, history, message) {
 
 app.get('/health', (_req, res) => {
   const provider = pickProvider();
-  res.json({ ok: true, service: 'MaltiMate AI', version: '1.3.0', provider: provider || 'none', model: provider ? (lastWorkingModel.get(provider) || null) : null });
+  res.json({ ok: true, service: 'MaltiMate AI', version: '1.4.0', provider: provider || 'none', model: provider ? (lastWorkingModel.get(provider) || null) : null });
 });
 
 app.post('/chat', async (req, res) => {
@@ -168,7 +213,7 @@ app.post('/chat', async (req, res) => {
       'For new phrases, show: Maltese phrase, simple pronunciation guide, English meaning.',
       'End the visible reply with exactly one question or prompt that invites the learner to answer, ideally in Maltese.',
       'Distinguish Maltese spelling (including ċ, ġ, ħ, ż) carefully. Never pretend uncertain translations are certain; say when a phrase may vary by context.',
-      'Finally, after the visible reply, add one last line starting exactly with "SAY: " followed only by the natural Maltese sentence or two you would speak aloud to the learner, like a real person talking. The SAY line must contain Maltese only: no English, no pronunciation guide, no markdown, no labels. It will be spoken by a Maltese voice and hidden from the learner.'
+      'Finally, after the visible reply, add one last line starting exactly with "SAY: " containing the full spoken version of your reply: everything a tutor would say aloud, in the same natural order as the visible reply, including the Maltese phrases AND the English explanations, meanings and corrections, so the learner hears every word pronounced. Tag every segment with its language: [mt] before Maltese text and [en] before English text, switching tags whenever the language switches, with no untagged text. Example: SAY: [mt]Bonġu! Kif int illum? [en]Good morning! How are you today? [mt]X\'għamilt illum? Skip only pronunciation guides and markdown in the SAY line. It will be spoken aloud segment by segment by Maltese and English voices and hidden from the learner.'
     ].join(' ');
 
     const modelsToTry = modelsToTryFor(providerName, provider);
@@ -221,20 +266,21 @@ app.post('/chat', async (req, res) => {
       const detail = String(data?.error?.message || data?.error?.status || '').slice(0, 300);
       return res.status(502).json({ error: 'AI provider request failed. Please try again.', provider: providerName, model: usedModel, status: failure?.status || 0, detail });
     }
-    const { reply, speak } = splitSpeak(replyText || 'Ejja nippruvaw mill-ġdid. Let us try that again.');
-    res.json({ reply, speak });
+    const { reply, speak, speakSegments } = splitSpeak(replyText || 'Ejja nippruvaw mill-ġdid. Let us try that again.');
+    res.json({ reply, speak, speakSegments });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Unexpected server error.' });
   }
 });
 
-// --- Natural Maltese voice (Microsoft Edge neural TTS) ---
+// --- Natural voices (Microsoft Edge neural TTS) ---
+// Mina pronounces everything: Maltese segments with a Maltese voice,
+// English segments with a British English voice, keeping the same
+// female (grace) / male (joseph) persona across both languages.
 const TTS_VOICES = {
-  grace: 'mt-MT-GraceNeural',
-  joseph: 'mt-MT-JosephNeural',
-  'mt-mt-graceneural': 'mt-MT-GraceNeural',
-  'mt-mt-josephneural': 'mt-MT-JosephNeural'
+  mt: { grace: 'mt-MT-GraceNeural', joseph: 'mt-MT-JosephNeural' },
+  en: { grace: 'en-GB-SoniaNeural', joseph: 'en-GB-RyanNeural' }
 };
 
 app.post('/tts', async (req, res) => {
@@ -245,7 +291,9 @@ app.post('/tts', async (req, res) => {
     }
     const text = stripMarkdown(String(req.body?.text ?? '')).slice(0, 1000);
     if (!text) return res.status(400).json({ error: 'Text is required.' });
-    const voice = TTS_VOICES[String(req.body?.voice ?? 'grace').toLowerCase()] || TTS_VOICES.grace;
+    const lang = String(req.body?.lang ?? 'mt').toLowerCase().startsWith('en') ? 'en' : 'mt';
+    const persona = String(req.body?.voice ?? 'grace').toLowerCase().includes('joseph') ? 'joseph' : 'grace';
+    const voice = TTS_VOICES[lang][persona];
     // Escape XML so the text can't break (or inject) SSML.
     const safeText = text
       .replace(/&/g, '&amp;')

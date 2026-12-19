@@ -42,11 +42,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -84,7 +91,13 @@ private val lessons = listOf(
 )
 
 data class Lesson(val title: String, val maltese: String, val english: String, val tip: String)
-data class ChatLine(val text: String, val fromUser: Boolean, val speak: String? = null)
+data class SpeakSegment(val lang: String, val text: String)
+data class ChatLine(
+    val text: String,
+    val fromUser: Boolean,
+    val speak: String? = null,
+    val speakSegments: List<SpeakSegment> = emptyList()
+)
 
 /** Remove markdown markers so a voice never reads symbols aloud. */
 private fun stripMarkdown(text: String): String =
@@ -93,18 +106,48 @@ private fun stripMarkdown(text: String): String =
         .replace(Regex("""[*_`#]"""), "")
         .trim()
 
-/** The Maltese line Mina should say aloud for a chat bubble. */
-private fun speakTextFor(line: ChatLine): String {
-    line.speak?.takeIf { it.isNotBlank() }?.let { return stripMarkdown(it) }
-    // Offline/opening lines: speak the Maltese teaching line, not the
-    // pronunciation guide, English meaning or correction explanation.
-    val lines = stripMarkdown(line.text).lines().map { it.trim() }.filter { it.isNotEmpty() }
-    val spoken = lines.firstOrNull {
-        !it.startsWith("Correction:", ignoreCase = true) &&
-            !it.startsWith("Pronunciation:", ignoreCase = true) &&
-            !it.startsWith("Meaning:", ignoreCase = true)
+/**
+ * Everything Mina should pronounce for a chat bubble, as language
+ * segments spoken in order: Maltese parts with a Maltese voice,
+ * English parts with an English voice. Server replies carry exact
+ * segments; offline/opening lines are split by line (pronunciation
+ * guides are the only thing never spoken).
+ */
+private fun speakSegmentsFor(line: ChatLine): List<SpeakSegment> {
+    val fromServer = line.speakSegments.filter { it.text.isNotBlank() }
+    if (fromServer.isNotEmpty()) return fromServer
+    line.speak?.takeIf { it.isNotBlank() }?.let {
+        return listOf(SpeakSegment("mt", stripMarkdown(it)))
     }
-    return spoken ?: stripMarkdown(line.text)
+    val segments = mutableListOf<SpeakSegment>()
+    fun push(lang: String, raw: String) {
+        val text = stripMarkdown(raw)
+            .replace(Regex("[\\u2600-\\u27BF\\uD83C-\\uDBFF\\uDC00-\\uDFFF]"), "")
+            .replace(Regex("\\s+"), " ").trim()
+        if (text.isBlank()) return
+        val last = segments.lastOrNull()
+        if (last != null && last.lang == lang) {
+            segments[segments.lastIndex] = last.copy(text = last.text + " " + text)
+        } else {
+            segments.add(SpeakSegment(lang, text))
+        }
+    }
+    var firstContentLine = true
+    for (rawLine in line.text.lines()) {
+        val l = stripMarkdown(rawLine).trim()
+        if (l.isBlank()) continue
+        when {
+            l.startsWith("Pronunciation:", ignoreCase = true) -> Unit // never spoken
+            l.startsWith("Meaning:", ignoreCase = true) ->
+                push("en", l.substringAfter(":").trim())
+            l.startsWith("Correction:", ignoreCase = true) -> push("en", l)
+            firstContentLine -> push("mt", l) // offline/opening lines start in Maltese
+            l.any { it in "ċġħżĊĠĦŻàèìòù" } -> push("mt", l)
+            else -> push("en", l)
+        }
+        firstContentLine = false
+    }
+    return segments.ifEmpty { listOf(SpeakSegment("mt", stripMarkdown(line.text))) }
 }
 
 /** Render **bold** (and *italic*) instead of showing the markers. */
@@ -310,80 +353,142 @@ fun MaltiMateApp() {
         player.value?.release(); player.value = null
         tts.value?.stop()
     }
-    // Natural Maltese voice from the server when available; the phone's
-    // own voice is the offline/failure fallback. Only the Maltese line
-    // is spoken, never markdown, English or pronunciation guides.
-    // onDone fires exactly once when speech finishes naturally (not
-    // when interrupted via stopSpeaking), which drives the voice call.
-    fun speakNatural(rawText: String, onDone: () -> Unit = {}) {
-        val text = stripMarkdown(rawText)
+    // Natural voices from the server when available (Maltese voice for
+    // Maltese segments, English voice for English segments, played in
+    // order); the phone's own voice, with matching locale per segment,
+    // is the offline/failure fallback. Segment audio is fetched in
+    // parallel up front so language switches have only a small gap.
+    // onDone fires exactly once when all speech finishes naturally
+    // (not when interrupted via stopSpeaking), which drives the call.
+    fun speakNatural(rawSegments: List<SpeakSegment>, onDone: () -> Unit = {}) {
+        val segments = mutableListOf<SpeakSegment>()
+        for (raw in rawSegments) {
+            val text = stripMarkdown(raw.text)
+            if (text.isBlank()) continue
+            val lang = if (raw.lang.lowercase().startsWith("en")) "en" else "mt"
+            val last = segments.lastOrNull()
+            if (last != null && last.lang == lang) {
+                segments[segments.lastIndex] = last.copy(text = last.text + " " + text)
+            } else {
+                segments.add(SpeakSegment(lang, text))
+            }
+        }
         stopSpeaking()
         val generation = speakGeneration.intValue
-        if (text.isBlank()) { onDone(); return }
+        if (segments.isEmpty()) { onDone(); return }
         fun finish() {
             if (speakGeneration.intValue == generation) onDone()
         }
-        fun deviceVoice() {
+        suspend fun deviceVoice(segment: SpeakSegment, index: Int) {
             if (speakGeneration.intValue != generation) return
             player.value?.release(); player.value = null
-            val engine = tts.value
-            if (engine == null) { finish(); return }
-            speakDone.value = { finish() }
-            val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "mina-$generation")
-            if (result == TextToSpeech.ERROR) {
-                speakDone.value = null
-                finish()
+            val engine = tts.value ?: return
+            engine.language = if (segment.lang == "en") Locale.UK else Locale("mt", "MT")
+            withTimeoutOrNull(90_000) {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    speakDone.value = { if (cont.isActive) cont.resume(Unit) }
+                    val result = engine.speak(segment.text, TextToSpeech.QUEUE_FLUSH, null, "mina-$generation-$index")
+                    if (result == TextToSpeech.ERROR) {
+                        speakDone.value = null
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                    cont.invokeOnCancellation { speakDone.value = null }
+                }
             }
         }
-        if (endpoint.isBlank()) { deviceVoice(); return }
-        val url = endpoint.trimEnd('/') + "/tts"
-        val chosenVoice = voice
-        speakJob.value = scope.launch {
-            try {
-                val audio = withContext(Dispatchers.IO) {
-                    val client = OkHttpClient.Builder()
-                        .connectTimeout(30, TimeUnit.SECONDS)
-                        .readTimeout(120, TimeUnit.SECONDS)
-                        .writeTimeout(30, TimeUnit.SECONDS)
-                        .build()
-                    val payload = JSONObject().put("text", text).put("voice", chosenVoice).toString()
-                    val request = Request.Builder().url(url)
-                        .post(payload.toRequestBody("application/json".toMediaType())).build()
-                    client.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) throw java.io.IOException("TTS error ${response.code}")
-                        response.body?.bytes() ?: throw java.io.IOException("Empty TTS audio")
+        suspend fun playAudio(audio: ByteArray, index: Int): Boolean {
+            if (speakGeneration.intValue != generation) return false
+            val file = java.io.File(context.cacheDir, "mina-voice-$generation-$index.mp3")
+            withContext(Dispatchers.IO) { file.writeBytes(audio) }
+            if (speakGeneration.intValue != generation) return false
+            tts.value?.stop()
+            player.value?.release(); player.value = null
+            return withTimeoutOrNull(120_000) {
+                suspendCancellableCoroutine<Boolean> { cont ->
+                    val mediaPlayer = MediaPlayer()
+                    player.value = mediaPlayer
+                    mediaPlayer.setOnCompletionListener {
+                        it.release()
+                        if (player.value === it) player.value = null
+                        if (cont.isActive) cont.resume(true)
+                    }
+                    mediaPlayer.setOnErrorListener { mp, _, _ ->
+                        mp.release()
+                        if (player.value === mp) player.value = null
+                        if (cont.isActive) cont.resume(false)
+                        true
+                    }
+                    cont.invokeOnCancellation {
+                        try { mediaPlayer.stop() } catch (e: Exception) { /* not playing */ }
+                        mediaPlayer.release()
+                        if (player.value === mediaPlayer) player.value = null
+                    }
+                    try {
+                        mediaPlayer.setDataSource(file.absolutePath)
+                        mediaPlayer.prepare()
+                        if (speakGeneration.intValue != generation) {
+                            mediaPlayer.release()
+                            if (player.value === mediaPlayer) player.value = null
+                            if (cont.isActive) cont.resume(false)
+                        } else {
+                            mediaPlayer.start()
+                        }
+                    } catch (e: Exception) {
+                        mediaPlayer.release()
+                        if (player.value === mediaPlayer) player.value = null
+                        if (cont.isActive) cont.resume(false)
                     }
                 }
-                if (speakGeneration.intValue != generation) return@launch
-                if (audio.isEmpty()) throw java.io.IOException("Empty TTS audio")
-                val file = java.io.File(context.cacheDir, "mina-voice-$generation.mp3")
-                withContext(Dispatchers.IO) { file.writeBytes(audio) }
-                if (speakGeneration.intValue != generation) return@launch
-                tts.value?.stop()
-                player.value?.release()
-                val mediaPlayer = MediaPlayer()
-                player.value = mediaPlayer
-                mediaPlayer.setDataSource(file.absolutePath)
-                mediaPlayer.setOnCompletionListener {
-                    it.release()
-                    if (player.value === it) player.value = null
-                    finish()
+            } ?: false
+        }
+        val chosenVoice = voice
+        val baseUrl = endpoint.trimEnd('/')
+        speakJob.value = scope.launch {
+            try {
+                val audios: List<ByteArray?> = if (baseUrl.isBlank()) {
+                    List(segments.size) { null }
+                } else {
+                    coroutineScope {
+                        segments.map { segment ->
+                            async(Dispatchers.IO) {
+                                try {
+                                    val client = OkHttpClient.Builder()
+                                        .connectTimeout(30, TimeUnit.SECONDS)
+                                        .readTimeout(120, TimeUnit.SECONDS)
+                                        .writeTimeout(30, TimeUnit.SECONDS)
+                                        .build()
+                                    val payload = JSONObject()
+                                        .put("text", segment.text)
+                                        .put("voice", chosenVoice)
+                                        .put("lang", segment.lang)
+                                        .toString()
+                                    val request = Request.Builder().url("$baseUrl/tts")
+                                        .post(payload.toRequestBody("application/json".toMediaType())).build()
+                                    client.newCall(request).execute().use { response ->
+                                        if (!response.isSuccessful) throw java.io.IOException("TTS error ${response.code}")
+                                        response.body?.bytes()?.takeIf { it.isNotEmpty() }
+                                            ?: throw java.io.IOException("Empty TTS audio")
+                                    }
+                                } catch (e: Exception) {
+                                    null // this segment falls back to the phone voice
+                                }
+                            }
+                        }.awaitAll()
+                    }
                 }
-                mediaPlayer.setOnErrorListener { mp, _, _ ->
-                    mp.release()
-                    if (player.value === mp) player.value = null
-                    if (speakGeneration.intValue == generation) deviceVoice()
-                    true
+                for ((index, segment) in segments.withIndex()) {
+                    if (speakGeneration.intValue != generation) return@launch
+                    val audio = audios[index]
+                    val played = if (audio != null) playAudio(audio, index) else false
+                    if (!played && speakGeneration.intValue == generation) {
+                        deviceVoice(segment, index)
+                    }
                 }
-                mediaPlayer.prepare()
-                if (speakGeneration.intValue != generation) {
-                    mediaPlayer.release()
-                    if (player.value === mediaPlayer) player.value = null
-                    return@launch
-                }
-                mediaPlayer.start()
+                finish()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                if (speakGeneration.intValue == generation) deviceVoice()
+                finish()
             }
         }
     }
@@ -399,14 +504,14 @@ fun MaltiMateApp() {
     }) { pad ->
         when (tab) {
             0 -> HomeScreen(completed, streak, { tab = 1 }, { tab = 2 }, { callSignal++; tab = 2 }, Modifier.padding(pad))
-            1 -> LessonsScreen(completed, { lesson -> speakNatural(lesson.maltese) }, { completed++; prefs.edit().putInt("completed", completed).apply() }, Modifier.padding(pad))
-            2 -> ChatScreen(endpoint, { text, onDone -> speakNatural(text, onDone) }, { stopSpeaking() }, callSignal, { callSignal = 0 }, Modifier.padding(pad))
+            1 -> LessonsScreen(completed, { lesson -> speakNatural(listOf(SpeakSegment("mt", lesson.maltese))) }, { completed++; prefs.edit().putInt("completed", completed).apply() }, Modifier.padding(pad))
+            2 -> ChatScreen(endpoint, { segments, onDone -> speakNatural(segments, onDone) }, { stopSpeaking() }, callSignal, { callSignal = 0 }, Modifier.padding(pad))
             else -> ProgressScreen(completed, streak, Modifier.padding(pad))
         }
     }
     if (showSettings) AlertDialog(onDismissRequest = { showSettings = false }, title = { Text("AI connection") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Mina already works offline with her built-in tutor. To enable full AI chat and her natural Maltese voice, deploy the MaltiMate backend and enter its server URL here. The AI key stays on the server, not in this app. Leave blank to stay offline.", style = MaterialTheme.typography.bodySmall)
+            Text("Mina already works offline with her built-in tutor. To enable full AI chat and her natural Maltese and English voices, deploy the MaltiMate backend and enter its server URL here. The AI key stays on the server, not in this app. Leave blank to stay offline.", style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(value = endpoint, onValueChange = { endpoint = it }, label = { Text("Server URL") }, placeholder = { Text("https://your-server.example.com") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Text("Mina's voice", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -467,7 +572,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
-@Composable fun ChatScreen(endpoint: String, speak: (String, () -> Unit) -> Unit, stopSpeaking: () -> Unit, callSignal: Int, onCallSignalConsumed: () -> Unit, modifier: Modifier = Modifier) {
+@Composable fun ChatScreen(endpoint: String, speak: (List<SpeakSegment>, () -> Unit) -> Unit, stopSpeaking: () -> Unit, callSignal: Int, onCallSignalConsumed: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("maltimate", 0) }
     val scope = rememberCoroutineScope()
@@ -485,7 +590,16 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
             val arr = JSONArray(prefs.getString("chat_history", "[]") ?: "[]")
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                restored.add(ChatLine(o.optString("text"), o.optBoolean("fromUser"), o.optString("speak").takeIf { it.isNotBlank() }))
+                val segs = mutableListOf<SpeakSegment>()
+                val segArr = o.optJSONArray("speakSegments")
+                if (segArr != null) {
+                    for (j in 0 until segArr.length()) {
+                        val so = segArr.optJSONObject(j) ?: continue
+                        val segText = so.optString("text")
+                        if (segText.isNotBlank()) segs.add(SpeakSegment(so.optString("lang", "mt"), segText))
+                    }
+                }
+                restored.add(ChatLine(o.optString("text"), o.optBoolean("fromUser"), o.optString("speak").takeIf { it.isNotBlank() }, segs))
             }
         } catch (e: Exception) { /* start fresh */ }
         if (restored.isEmpty()) restored.add(ChatLine(scenarioOpening("Free chat"), false))
@@ -507,7 +621,11 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
 
     fun saveHistory() {
         val arr = JSONArray()
-        messages.takeLast(50).forEach { arr.put(JSONObject().put("text", it.text).put("fromUser", it.fromUser).put("speak", it.speak ?: "")) }
+        messages.takeLast(50).forEach { line ->
+            val segArr = JSONArray()
+            line.speakSegments.forEach { seg -> segArr.put(JSONObject().put("lang", seg.lang).put("text", seg.text)) }
+            arr.put(JSONObject().put("text", line.text).put("fromUser", line.fromUser).put("speak", line.speak ?: "").put("speakSegments", segArr))
+        }
         prefs.edit().putString("chat_history", arr.toString()).apply()
     }
     fun addLine(line: ChatLine, speakIt: Boolean = false) {
@@ -515,7 +633,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         while (messages.size > 50) messages.removeAt(0)
         saveHistory()
         scope.launch { if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1) }
-        if (speakIt && autoSpeak) speak(speakTextFor(line)) {}
+        if (speakIt && autoSpeak) speak(speakSegmentsFor(line)) {}
     }
     // Shared by typed chat and the voice call: given the learner's
     // message (already added to history), get Mina's reply line.
@@ -529,7 +647,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         messages.takeLast(12).forEach { history.put(JSONObject().put("role", if (it.fromUser) "user" else "assistant").put("content", it.text)) }
         val payload = JSONObject().put("message", question).put("history", history).put("mode", mode).put("level", level).toString()
         return try {
-            val (reply, speakLine) = withContext(Dispatchers.IO) {
+            val (reply, speakLine, speakSegments) = withContext(Dispatchers.IO) {
                 // Keep-alive should keep the server warm, but allow
                 // generous timeouts and one retry just in case.
                 val client = OkHttpClient.Builder()
@@ -538,15 +656,27 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
                     .writeTimeout(30, TimeUnit.SECONDS)
                     .build()
                 var lastError: Exception? = null
-                var result: Pair<String, String?>? = null
+                var result: Triple<String, String?, List<SpeakSegment>>? = null
                 for (attempt in 1..2) {
                     try {
                         val request = Request.Builder().url(endpoint.trimEnd('/') + "/chat").post(payload.toRequestBody("application/json".toMediaType())).build()
                         result = client.newCall(request).execute().use { response ->
                             if (!response.isSuccessful) throw java.io.IOException("Server error ${response.code}")
                             val json = JSONObject(response.body?.string() ?: "{}")
-                            json.optString("reply", "Sorry, I couldn't understand that.") to
-                                json.optString("speak").takeIf { it.isNotBlank() }
+                            val segs = mutableListOf<SpeakSegment>()
+                            val segArr = json.optJSONArray("speakSegments")
+                            if (segArr != null) {
+                                for (j in 0 until segArr.length()) {
+                                    val so = segArr.optJSONObject(j) ?: continue
+                                    val segText = so.optString("text")
+                                    if (segText.isNotBlank()) segs.add(SpeakSegment(so.optString("lang", "mt"), segText))
+                                }
+                            }
+                            Triple(
+                                json.optString("reply", "Sorry, I couldn't understand that."),
+                                json.optString("speak").takeIf { it.isNotBlank() },
+                                segs
+                            )
                         }
                         break
                     } catch (e: Exception) {
@@ -556,7 +686,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
                 }
                 result ?: throw (lastError ?: java.io.IOException("No reply from server"))
             }
-            ChatLine(reply, false, speakLine) to true
+            ChatLine(reply, false, speakLine, speakSegments) to true
         } catch (e: Exception) {
             ChatLine(offlineReply(question, mode, level), false) to false
         }
@@ -684,7 +814,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         }
         Spacer(Modifier.height(10.dp))
         LazyColumn(Modifier.weight(1f), state = listState, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(messages) { m -> Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.fromUser) Arrangement.End else Arrangement.Start) { Surface(color = if (m.fromUser) Blue else Color.White, shape = RoundedCornerShape(18.dp), modifier = Modifier.widthIn(max = 310.dp)) { Column(Modifier.padding(13.dp)) { Text(renderMarkdown(m.text), color = if (m.fromUser) Color.White else Navy); if (!m.fromUser) TextButton(onClick = { speak(speakTextFor(m)) {} }) { Icon(Icons.Default.VolumeUp, null); Text("Listen") } } } } }
+            items(messages) { m -> Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.fromUser) Arrangement.End else Arrangement.Start) { Surface(color = if (m.fromUser) Blue else Color.White, shape = RoundedCornerShape(18.dp), modifier = Modifier.widthIn(max = 310.dp)) { Column(Modifier.padding(13.dp)) { Text(renderMarkdown(m.text), color = if (m.fromUser) Color.White else Navy); if (!m.fromUser) TextButton(onClick = { speak(speakSegmentsFor(m)) {} }) { Icon(Icons.Default.VolumeUp, null); Text("Listen") } } } } }
         }
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -715,7 +845,7 @@ fun CallScreen(
     onUserLine: (String) -> Unit,
     fetchReply: suspend (String) -> Pair<ChatLine, Boolean>,
     onMinaLine: (ChatLine) -> Unit,
-    speak: (String, () -> Unit) -> Unit,
+    speak: (List<SpeakSegment>, () -> Unit) -> Unit,
     stopSpeaking: () -> Unit,
     onEnd: () -> Unit,
     modifier: Modifier = Modifier
@@ -768,7 +898,7 @@ fun CallScreen(
             onMinaLine(line)
             hint = if (online) "" else "Offline Mina answered — the AI server couldn't be reached."
             status = CallStatus.Speaking
-            currentSpeak(speakTextFor(line)) {
+            currentSpeak(speakSegmentsFor(line)) {
                 scope.launch {
                     if (!ended) {
                         status = CallStatus.Listening
@@ -905,7 +1035,7 @@ fun CallScreen(
             })
             // Mina greets first, then the loop starts listening.
             status = CallStatus.Speaking
-            currentSpeak(speakTextFor(ChatLine(scenarioOpening(mode), false))) {
+            currentSpeak(speakSegmentsFor(ChatLine(scenarioOpening(mode), false))) {
                 scope.launch {
                     if (!ended) {
                         status = CallStatus.Listening

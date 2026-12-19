@@ -187,6 +187,48 @@ function parseSpeakSegments(sayText) {
   return capped;
 }
 
+// Build spoken segments directly from the visible reply's markers,
+// in display order: "Maltese" -> mt, (English) -> en, [pronunciation]
+// -> silent, unmarked text -> language-scored. This preserves the
+// interleaving ("Wieħed" (One), "tnejn" (Two), ...) whereas the
+// model's SAY line sometimes groups all Maltese first and all
+// English last.
+function parseMarkedReply(reply) {
+  const segments = [];
+  const push = (lang, text) => {
+    const t = String(text || '')
+      .replace(/pronunciation\s*:[^.!?]*/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!t || !/[\p{L}\p{N}]/u.test(t)) return;
+    const last = segments[segments.length - 1];
+    if (last && last.lang === lang) last.text += ' ' + t;
+    else segments.push({ lang, text: t });
+  };
+  const tokenRe = /"([^"]+)"|\(([^)]+)\)|\[([^\]]+)\]|([^"()\[\]]+)/g;
+  let m;
+  while ((m = tokenRe.exec(reply)) !== null) {
+    if (m[1] !== undefined) push('mt', m[1]);
+    else if (m[2] !== undefined) push('en', m[2]);
+    else if (m[3] !== undefined) continue; // [pronunciation] silent
+    else if (m[4] !== undefined) {
+      const { mt, en } = languageScore(m[4]);
+      push(en >= mt ? 'en' : 'mt', m[4]);
+    }
+  }
+  // Re-tag clear mistakes (e.g. English the model put in quotes),
+  // then cap total spoken length.
+  let budget = 1200;
+  const capped = [];
+  for (const seg of retagSegments(segments)) {
+    if (budget <= 0) break;
+    const text = seg.text.slice(0, budget).trim();
+    if (text) capped.push({ lang: seg.lang, text });
+    budget -= seg.text.length + 1;
+  }
+  return capped;
+}
+
 // Split the model's reply into the visible text and the spoken
 // version (Maltese + English segments). `speak` stays as plain joined
 // text for older app versions; `speakSegments` carries the languages.
@@ -198,10 +240,13 @@ function splitSpeak(raw) {
     if (m) {
       // Join any wrapped continuation lines into the SAY text.
       const sayText = [m[1], ...lines.slice(i + 1)].join(' ');
-      const speakSegments = parseSpeakSegments(sayText);
+      const reply = lines.slice(0, i).join('\n').replace(/\[(mt|en)\]/gi, '').trim();
+      // Prefer segments parsed from the visible markers (correct
+      // interleaving); fall back to the SAY line if unmarked.
+      const marked = /"[^"]+"|\([^)]+\)/.test(reply) ? parseMarkedReply(reply) : [];
+      const speakSegments = marked.length ? marked : parseSpeakSegments(sayText);
       const speak = speakSegments.map(seg => seg.text).join(' ');
-      const reply = lines.slice(0, i).join('\n').replace(/\[(mt|en)\]/gi, '').trim() || speak;
-      return { reply, speak, speakSegments };
+      return { reply: reply || speak, speak, speakSegments };
     }
   }
   const speakSegments = parseSpeakSegments(text);

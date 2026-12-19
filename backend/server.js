@@ -89,7 +89,8 @@ function splitSpeak(raw) {
 }
 
 app.get('/health', (_req, res) => {
-  res.json({ ok: true, service: 'MaltiMate AI', provider: pickProvider() || 'none' });
+  const provider = pickProvider();
+  res.json({ ok: true, service: 'MaltiMate AI', version: '1.3.0', provider: provider || 'none', model: provider ? (lastWorkingModel.get(provider) || null) : null });
 });
 
 app.post('/chat', async (req, res) => {
@@ -142,6 +143,9 @@ app.post('/chat', async (req, res) => {
         body: JSON.stringify({
           model,
           temperature: 0.5,
+          // Gemini Flash is a thinking model; without this it can
+          // spend a minute reasoning before a short tutor reply.
+          ...(providerName === 'gemini' ? { reasoning_effort: 'low', max_tokens: 700 } : {}),
           messages: [
             { role: 'system', content: system },
             ...history,

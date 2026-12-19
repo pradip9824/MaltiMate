@@ -89,7 +89,16 @@ function parseSpeakSegments(sayText) {
   // split() with a capture group gives [prefix, lang, text, lang, text, ...]
   const segments = [];
   const push = (lang, text) => {
-    const t = String(text || '').replace(/\s+/g, ' ').trim();
+    // Never speak bracketed text: pronunciation guides live in
+    // brackets in the visible reply, e.g. "Grazzi (grat-see)".
+    // The model sometimes copies them into the SAY line despite
+    // instructions, so strip (...) and [...] here deterministically.
+    const t = String(text || '')
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/\s+([,.!?;:])/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
     if (!t) return;
     const last = segments[segments.length - 1];
     if (last && last.lang === lang) last.text += ' ' + t;
@@ -290,7 +299,14 @@ app.post('/tts', async (req, res) => {
     if (rateLimited(req.ip || 'unknown')) {
       return res.status(429).json({ error: 'Too many requests — please wait a minute and try again.' });
     }
-    const text = stripMarkdown(String(req.body?.text ?? '')).slice(0, 1000);
+    // Final guard: never pronounce bracketed pronunciation guides,
+    // even when an older app/history sends them.
+    const text = stripMarkdown(String(req.body?.text ?? ''))
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 1000);
     if (!text) return res.status(400).json({ error: 'Text is required.' });
     const lang = String(req.body?.lang ?? 'mt').toLowerCase().startsWith('en') ? 'en' : 'mt';
     const persona = String(req.body?.voice ?? 'grace').toLowerCase().includes('joseph') ? 'joseph' : 'grace';

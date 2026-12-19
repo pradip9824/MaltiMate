@@ -206,9 +206,10 @@ app.post('/chat', async (req, res) => {
         break;
       }
       failure = result;
-      // 404 = model gone for this key; 429 = that model's free quota
-      // is exhausted, another model may still have quota left.
-      if (result.status !== 404 && result.status !== 429) break;
+      // Only 404 (model gone for this key) moves to the next model.
+      // On 429 quota, fail fast so the app can answer offline instead
+      // of crawling through slow fallback attempts.
+      if (result.status !== 404) break;
       // This model is gone for this key; forget it if it was the cached one.
       if (lastWorkingModel.get(providerName) === model) lastWorkingModel.delete(providerName);
       console.error('Model not available, trying next', providerName, model, result.status);

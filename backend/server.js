@@ -1,5 +1,8 @@
 import express from 'express';
 import cors from 'cors';
+import msEdgeTts from 'msedge-tts';
+
+const { MsEdgeTTS, OUTPUT_FORMAT } = msEdgeTts;
 
 const app = express();
 app.set('trust proxy', 1);
@@ -46,6 +49,29 @@ function rateLimited(ip) {
   return list.length > 30;
 }
 
+function stripMarkdown(text) {
+  return String(text || '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/[*_`#]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// Split the model's reply into the visible text and the spoken Maltese line.
+function splitSpeak(raw) {
+  const text = String(raw || '').trim();
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = lines[i].trim().match(/^SAY:\s*(.+)$/i);
+    if (m) {
+      const reply = lines.slice(0, i).join('\n').trim() || stripMarkdown(m[1]);
+      return { reply, speak: stripMarkdown(m[1]).slice(0, 1000) };
+    }
+  }
+  return { reply: text, speak: stripMarkdown(text).slice(0, 1000) };
+}
+
 app.get('/health', (_req, res) => {
   res.json({ ok: true, service: 'MaltiMate AI', provider: pickProvider() || 'none' });
 });
@@ -83,8 +109,9 @@ app.post('/chat', async (req, res) => {
       levelLine,
       'When the learner makes a mistake in Maltese, add a short line starting with "Correction:" showing the corrected phrase and a one-line explanation, then continue the conversation.',
       'For new phrases, show: Maltese phrase, simple pronunciation guide, English meaning.',
-      'End every reply with exactly one question or prompt that invites the learner to answer, ideally in Maltese.',
-      'Distinguish Maltese spelling (including ċ, ġ, ħ, ż) carefully. Never pretend uncertain translations are certain; say when a phrase may vary by context.'
+      'End the visible reply with exactly one question or prompt that invites the learner to answer, ideally in Maltese.',
+      'Distinguish Maltese spelling (including ċ, ġ, ħ, ż) carefully. Never pretend uncertain translations are certain; say when a phrase may vary by context.',
+      'Finally, after the visible reply, add one last line starting exactly with "SAY: " followed only by the natural Maltese sentence or two you would speak aloud to the learner, like a real person talking. The SAY line must contain Maltese only: no English, no pronunciation guide, no markdown, no labels. It will be spoken by a Maltese voice and hidden from the learner.'
     ].join(' ');
 
     const modelsToTry = providerName === 'gemini' && !process.env.GEMINI_MODEL
@@ -117,10 +144,61 @@ app.post('/chat', async (req, res) => {
       const detail = String(data?.error?.message || data?.error?.status || '').slice(0, 300);
       return res.status(502).json({ error: 'AI provider request failed. Please try again.', provider: providerName, model: usedModel, status: upstream.status, detail });
     }
-    res.json({ reply: data.choices?.[0]?.message?.content || 'Ejja nippruvaw mill-ġdid. Let us try that again.' });
+    const { reply, speak } = splitSpeak(data.choices?.[0]?.message?.content || 'Ejja nippruvaw mill-ġdid. Let us try that again.');
+    res.json({ reply, speak });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Unexpected server error.' });
+  }
+});
+
+// --- Natural Maltese voice (Microsoft Edge neural TTS) ---
+const TTS_VOICES = {
+  grace: 'mt-MT-GraceNeural',
+  joseph: 'mt-MT-JosephNeural',
+  'mt-mt-graceneural': 'mt-MT-GraceNeural',
+  'mt-mt-josephneural': 'mt-MT-JosephNeural'
+};
+
+app.post('/tts', async (req, res) => {
+  let tts;
+  try {
+    if (rateLimited(req.ip || 'unknown')) {
+      return res.status(429).json({ error: 'Too many requests — please wait a minute and try again.' });
+    }
+    const text = stripMarkdown(String(req.body?.text ?? '')).slice(0, 1000);
+    if (!text) return res.status(400).json({ error: 'Text is required.' });
+    const voice = TTS_VOICES[String(req.body?.voice ?? 'grace').toLowerCase()] || TTS_VOICES.grace;
+    // Escape XML so the text can't break (or inject) SSML.
+    const safeText = text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
+    tts = new MsEdgeTTS({ connectionTimeoutMs: 20000, synthesisTimeoutMs: 60000 });
+    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
+    const { audioStream } = tts.toStream(safeText, { rate: '-10%' });
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of audioStream) {
+      chunks.push(chunk);
+      total += chunk.length;
+      if (total > 5_000_000) throw new Error('TTS audio too large');
+    }
+    const audio = Buffer.concat(chunks);
+    if (!audio.length) throw new Error('TTS returned no audio');
+    res.set('Content-Type', 'audio/mpeg');
+    res.set('Content-Length', String(audio.length));
+    res.set('Cache-Control', 'no-store');
+    return res.send(audio);
+  } catch (err) {
+    console.error('TTS error', err?.message || err);
+    if (!res.headersSent) return res.status(502).json({ error: 'Voice synthesis failed. Please try again.' });
+    return res.end();
+  } finally {
+    try { tts?.close(); } catch { /* already closed */ }
   }
 });
 

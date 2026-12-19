@@ -3,6 +3,7 @@ package com.maltimate.app
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaPlayer
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -28,7 +29,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
@@ -71,7 +77,45 @@ private val lessons = listOf(
 )
 
 data class Lesson(val title: String, val maltese: String, val english: String, val tip: String)
-data class ChatLine(val text: String, val fromUser: Boolean)
+data class ChatLine(val text: String, val fromUser: Boolean, val speak: String? = null)
+
+/** Remove markdown markers so a voice never reads symbols aloud. */
+private fun stripMarkdown(text: String): String =
+    text.replace(Regex("""\*\*([^*]+)\*\*"""), "$1")
+        .replace(Regex("""\*([^*]+)\*"""), "$1")
+        .replace(Regex("""[*_`#]"""), "")
+        .trim()
+
+/** The Maltese line Mina should say aloud for a chat bubble. */
+private fun speakTextFor(line: ChatLine): String {
+    line.speak?.takeIf { it.isNotBlank() }?.let { return stripMarkdown(it) }
+    // Offline/opening lines: speak the Maltese teaching line, not the
+    // pronunciation guide, English meaning or correction explanation.
+    val lines = stripMarkdown(line.text).lines().map { it.trim() }.filter { it.isNotEmpty() }
+    val spoken = lines.firstOrNull {
+        !it.startsWith("Correction:", ignoreCase = true) &&
+            !it.startsWith("Pronunciation:", ignoreCase = true) &&
+            !it.startsWith("Meaning:", ignoreCase = true)
+    }
+    return spoken ?: stripMarkdown(line.text)
+}
+
+/** Render **bold** (and *italic*) instead of showing the markers. */
+private fun renderMarkdown(text: String): AnnotatedString = buildAnnotatedString {
+    val pattern = Regex("""\*\*([^*]+)\*\*|\*([^*]+)\*""")
+    var last = 0
+    for (match in pattern.findAll(text)) {
+        if (match.range.first > last) append(text.substring(last, match.range.first))
+        val bold = match.groupValues[1]
+        if (bold.isNotEmpty()) {
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(bold) }
+        } else {
+            withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(match.groupValues[2]) }
+        }
+        last = match.range.last + 1
+    }
+    if (last < text.length) append(text.substring(last))
+}
 
 private val scenarios = listOf("Free chat", "Café", "Bus & transport", "Work", "Shopping", "Doctor", "Small talk")
 
@@ -212,12 +256,64 @@ fun MaltiMateApp() {
     var completed by remember { mutableIntStateOf(prefs.getInt("completed", 0)) }
     var streak by remember { mutableIntStateOf(prefs.getInt("streak", 1)) }
     var endpoint by remember { mutableStateOf(prefs.getString("endpoint", "") ?: "") }
+    var voice by remember { mutableStateOf(prefs.getString("voice", "grace") ?: "grace") }
     var showSettings by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val tts = remember { mutableStateOf<TextToSpeech?>(null) }
+    val player = remember { mutableStateOf<MediaPlayer?>(null) }
     DisposableEffect(Unit) {
         val engine = TextToSpeech(context) { status -> if (status == TextToSpeech.SUCCESS) tts.value?.language = Locale("mt", "MT") }
         tts.value = engine
-        onDispose { engine.stop(); engine.shutdown() }
+        onDispose {
+            engine.stop(); engine.shutdown()
+            player.value?.release(); player.value = null
+        }
+    }
+    // Natural Maltese voice from the server when available; the phone's
+    // own voice is the offline/failure fallback. Only the Maltese line
+    // is spoken, never markdown, English or pronunciation guides.
+    fun speakNatural(rawText: String) {
+        val text = stripMarkdown(rawText)
+        if (text.isBlank()) return
+        fun deviceVoice() {
+            player.value?.release(); player.value = null
+            tts.value?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "mina")
+        }
+        if (endpoint.isBlank()) { deviceVoice(); return }
+        val url = endpoint.trimEnd('/') + "/tts"
+        val chosenVoice = voice
+        scope.launch {
+            try {
+                val audio = withContext(Dispatchers.IO) {
+                    val client = OkHttpClient.Builder()
+                        .connectTimeout(30, TimeUnit.SECONDS)
+                        .readTimeout(120, TimeUnit.SECONDS)
+                        .writeTimeout(30, TimeUnit.SECONDS)
+                        .build()
+                    val payload = JSONObject().put("text", text).put("voice", chosenVoice).toString()
+                    val request = Request.Builder().url(url)
+                        .post(payload.toRequestBody("application/json".toMediaType())).build()
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) throw java.io.IOException("TTS error ${response.code}")
+                        response.body?.bytes() ?: throw java.io.IOException("Empty TTS audio")
+                    }
+                }
+                if (audio.isEmpty()) throw java.io.IOException("Empty TTS audio")
+                val file = java.io.File(context.cacheDir, "mina-voice.mp3")
+                withContext(Dispatchers.IO) { file.writeBytes(audio) }
+                tts.value?.stop()
+                player.value?.release()
+                val mediaPlayer = MediaPlayer()
+                player.value = mediaPlayer
+                mediaPlayer.setDataSource(file.absolutePath)
+                mediaPlayer.setOnCompletionListener { it.release(); if (player.value === it) player.value = null }
+                mediaPlayer.setOnErrorListener { mp, _, _ -> mp.release(); if (player.value === mp) player.value = null; deviceVoice(); true }
+                mediaPlayer.prepare()
+                mediaPlayer.start()
+            } catch (e: Exception) {
+                deviceVoice()
+            }
+        }
     }
     Scaffold(containerColor = Pale, topBar = {
         TopAppBar(title = { Column { Text("MaltiMate 🇲🇹", fontWeight = FontWeight.Bold, color = Color.White); Text("Your Maltese learning companion", color = Color(0xFFCAD6EA), style = MaterialTheme.typography.labelSmall) } }, actions = { IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, null, tint = Color.White) } }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Navy))
@@ -230,17 +326,23 @@ fun MaltiMateApp() {
     }) { pad ->
         when (tab) {
             0 -> HomeScreen(completed, streak, { tab = 1 }, { tab = 2 }, Modifier.padding(pad))
-            1 -> LessonsScreen(completed, { lesson -> tts.value?.speak(lesson.maltese, TextToSpeech.QUEUE_FLUSH, null, "lesson") }, { completed++; prefs.edit().putInt("completed", completed).apply() }, Modifier.padding(pad))
-            2 -> ChatScreen(endpoint, { tts.value?.speak(it, TextToSpeech.QUEUE_FLUSH, null, "reply") }, Modifier.padding(pad))
+            1 -> LessonsScreen(completed, { lesson -> speakNatural(lesson.maltese) }, { completed++; prefs.edit().putInt("completed", completed).apply() }, Modifier.padding(pad))
+            2 -> ChatScreen(endpoint, { speakNatural(it) }, Modifier.padding(pad))
             else -> ProgressScreen(completed, streak, Modifier.padding(pad))
         }
     }
     if (showSettings) AlertDialog(onDismissRequest = { showSettings = false }, title = { Text("AI connection") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Mina already works offline with her built-in tutor. To enable full AI chat, deploy the MaltiMate backend and enter its server URL here. The AI key stays on the server, not in this app. Leave blank to stay offline.", style = MaterialTheme.typography.bodySmall)
-            OutlinedTextField(value = endpoint, onValueChange = { endpoint = it }, label = { Text("Server URL") }, placeholder = { Text("https://your-server.example.com") }, singleLine = true)
+            Text("Mina already works offline with her built-in tutor. To enable full AI chat and her natural Maltese voice, deploy the MaltiMate backend and enter its server URL here. The AI key stays on the server, not in this app. Leave blank to stay offline.", style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(value = endpoint, onValueChange = { endpoint = it }, label = { Text("Server URL") }, placeholder = { Text("https://your-server.example.com") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Text("Mina's voice", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chip("Mina (Grace)", selected = voice == "grace") { voice = "grace" }
+                Chip("Joseph", selected = voice == "joseph") { voice = "joseph" }
+            }
+            Text("Natural voice needs the server online. Offline, Mina uses your phone's voice.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
         }
-    }, confirmButton = { TextButton(onClick = { prefs.edit().putString("endpoint", endpoint.trim()).apply(); showSettings = false }) { Text("Save") } }, dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel") } })
+    }, confirmButton = { TextButton(onClick = { prefs.edit().putString("endpoint", endpoint.trim()).putString("voice", voice).apply(); showSettings = false }) { Text("Save") } }, dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel") } })
 }
 
 @Composable fun HomeScreen(done: Int, streak: Int, onLessons: () -> Unit, onChat: () -> Unit, modifier: Modifier = Modifier) {
@@ -303,7 +405,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
             val arr = JSONArray(prefs.getString("chat_history", "[]") ?: "[]")
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                restored.add(ChatLine(o.optString("text"), o.optBoolean("fromUser")))
+                restored.add(ChatLine(o.optString("text"), o.optBoolean("fromUser"), o.optString("speak").takeIf { it.isNotBlank() }))
             }
         } catch (e: Exception) { /* start fresh */ }
         if (restored.isEmpty()) restored.add(ChatLine(scenarioOpening("Free chat"), false))
@@ -325,7 +427,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
 
     fun saveHistory() {
         val arr = JSONArray()
-        messages.takeLast(50).forEach { arr.put(JSONObject().put("text", it.text).put("fromUser", it.fromUser)) }
+        messages.takeLast(50).forEach { arr.put(JSONObject().put("text", it.text).put("fromUser", it.fromUser).put("speak", it.speak ?: "")) }
         prefs.edit().putString("chat_history", arr.toString()).apply()
     }
     fun addLine(line: ChatLine, speakIt: Boolean = false) {
@@ -333,7 +435,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         while (messages.size > 50) messages.removeAt(0)
         saveHistory()
         scope.launch { if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1) }
-        if (speakIt && autoSpeak) speak(line.text)
+        if (speakIt && autoSpeak) speak(speakTextFor(line))
     }
     fun send(raw: String) {
         val question = raw.trim()
@@ -350,7 +452,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         val payload = JSONObject().put("message", question).put("history", history).put("mode", mode).put("level", level).toString()
         scope.launch {
             try {
-                val reply = withContext(Dispatchers.IO) {
+                val (reply, speakLine) = withContext(Dispatchers.IO) {
                     // Free hosting sleeps when idle and can take ~50s to wake,
                     // so allow generous timeouts and retry once.
                     val client = OkHttpClient.Builder()
@@ -359,13 +461,15 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
                         .writeTimeout(30, TimeUnit.SECONDS)
                         .build()
                     var lastError: Exception? = null
-                    var result: String? = null
+                    var result: Pair<String, String?>? = null
                     for (attempt in 1..2) {
                         try {
                             val request = Request.Builder().url(endpoint.trimEnd('/') + "/chat").post(payload.toRequestBody("application/json".toMediaType())).build()
                             result = client.newCall(request).execute().use { response ->
                                 if (!response.isSuccessful) throw java.io.IOException("Server error ${response.code}")
-                                JSONObject(response.body?.string() ?: "{}").optString("reply", "Sorry, I couldn't understand that.")
+                                val json = JSONObject(response.body?.string() ?: "{}")
+                                json.optString("reply", "Sorry, I couldn't understand that.") to
+                                    json.optString("speak").takeIf { it.isNotBlank() }
                             }
                             break
                         } catch (e: Exception) {
@@ -375,7 +479,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
                     }
                     result ?: throw (lastError ?: java.io.IOException("No reply from server"))
                 }
-                addLine(ChatLine(reply, false), speakIt = true)
+                addLine(ChatLine(reply, false, speakLine), speakIt = true)
             } catch (e: Exception) {
                 error = "Could not reach AI server — answering offline instead."
                 addLine(ChatLine(offlineReply(question, mode, level), false), speakIt = true)
@@ -437,7 +541,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         }
         Spacer(Modifier.height(10.dp))
         LazyColumn(Modifier.weight(1f), state = listState, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(messages) { m -> Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.fromUser) Arrangement.End else Arrangement.Start) { Surface(color = if (m.fromUser) Blue else Color.White, shape = RoundedCornerShape(18.dp), modifier = Modifier.widthIn(max = 310.dp)) { Column(Modifier.padding(13.dp)) { Text(m.text, color = if (m.fromUser) Color.White else Navy); if (!m.fromUser) TextButton(onClick = { speak(m.text) }) { Icon(Icons.Default.VolumeUp, null); Text("Listen") } } } } }
+            items(messages) { m -> Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.fromUser) Arrangement.End else Arrangement.Start) { Surface(color = if (m.fromUser) Blue else Color.White, shape = RoundedCornerShape(18.dp), modifier = Modifier.widthIn(max = 310.dp)) { Column(Modifier.padding(13.dp)) { Text(renderMarkdown(m.text), color = if (m.fromUser) Color.White else Navy); if (!m.fromUser) TextButton(onClick = { speak(speakTextFor(m)) }) { Icon(Icons.Default.VolumeUp, null); Text("Listen") } } } } }
         }
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

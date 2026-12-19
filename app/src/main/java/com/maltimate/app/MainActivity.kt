@@ -4,7 +4,10 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
+import android.util.Base64
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -60,6 +63,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -98,6 +102,122 @@ data class ChatLine(
     val speak: String? = null,
     val speakSegments: List<SpeakSegment> = emptyList()
 )
+
+/**
+ * Records the learner's voice to a temp .m4a (AAC, 16 kHz mono) for
+ * server transcription. The phone's built-in recognizer hears Maltese
+ * as English gibberish on some devices, so Mina's server (Gemini)
+ * does the listening instead.
+ */
+private class VoiceRecorder(private val context: android.content.Context) {
+    private var recorder: MediaRecorder? = null
+    private var file: File? = null
+    val isRecording: Boolean get() = recorder != null
+
+    fun start() {
+        cancel()
+        val out = File(context.cacheDir, "mina-rec-${System.currentTimeMillis()}.m4a")
+        val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(context)
+        } else {
+            @Suppress("DEPRECATION") MediaRecorder()
+        }
+        try {
+            rec.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            rec.setAudioSamplingRate(16000)
+            rec.setAudioChannels(1)
+            rec.setAudioEncodingBitRate(64000)
+            rec.setOutputFile(out.absolutePath)
+            rec.prepare()
+            rec.start()
+        } catch (e: Exception) {
+            try { rec.release() } catch (_: Exception) { /* ignore */ }
+            out.delete()
+            throw e
+        }
+        recorder = rec
+        file = out
+    }
+
+    /** Peak amplitude since last call, 0..32767. Used for silence detection. */
+    fun maxAmplitude(): Int = try { recorder?.maxAmplitude ?: 0 } catch (e: Exception) { 0 }
+
+    /** Stop and return the audio file, or null if nothing usable was recorded. */
+    fun stop(): File? {
+        val rec = recorder ?: return null
+        recorder = null
+        val out = file
+        file = null
+        try {
+            rec.stop()
+        } catch (e: Exception) {
+            // Stopped too quickly: no valid audio was captured.
+            try { rec.release() } catch (_: Exception) { /* ignore */ }
+            out?.delete()
+            return null
+        }
+        try { rec.release() } catch (_: Exception) { /* ignore */ }
+        return if (out != null && out.exists() && out.length() > 1000) out else { out?.delete(); null }
+    }
+
+    fun cancel() {
+        val rec = recorder
+        recorder = null
+        if (rec != null) {
+            try { rec.stop() } catch (_: Exception) { /* ignore */ }
+            try { rec.release() } catch (_: Exception) { /* ignore */ }
+        }
+        file?.delete()
+        file = null
+    }
+}
+
+/**
+ * Send recorded audio to the server's /transcribe (Gemini).
+ * Returns the transcript (possibly empty if unintelligible), or null
+ * if the server couldn't be reached / failed. Deletes the file.
+ */
+private suspend fun transcribeAudio(endpoint: String, audioFile: File, hint: String): String? {
+    return try {
+        withContext(Dispatchers.IO) {
+            val base64 = Base64.encodeToString(audioFile.readBytes(), Base64.NO_WRAP)
+            val payload = JSONObject()
+                .put("audioBase64", base64)
+                .put("mimeType", "audio/mp4")
+                .put("hint", hint)
+                .toString()
+            val client = OkHttpClient.Builder()
+                .connectTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(90, TimeUnit.SECONDS)
+                .writeTimeout(60, TimeUnit.SECONDS)
+                .build()
+            val request = Request.Builder()
+                .url(endpoint.trimEnd('/') + "/transcribe")
+                .post(payload.toRequestBody("application/json".toMediaType()))
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw java.io.IOException("Transcribe error ${response.code}")
+                JSONObject(response.body?.string() ?: "{}").optString("text").trim()
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    } finally {
+        audioFile.delete()
+    }
+}
+
+/** Maltese phrases Mina last used (quoted in her reply), as a transcription hint. */
+private fun malteseHintFrom(text: String, fallback: String): String {
+    val quoted = Regex("\"([^\"]+)\"").findAll(text).map { it.groupValues[1] }
+        .filter { phrase -> phrase.any { it in "ċġħżĊĠĦŻ" } || phrase.split(" ").size <= 6 }
+        .joinToString("; ")
+    return if (quoted.isNotBlank()) "Scenario: $fallback. Mina just said: $quoted" else "Scenario: $fallback"
+}
 
 /** Remove markdown markers so a voice never reads symbols aloud. */
 private fun stripMarkdown(text: String): String =
@@ -585,6 +705,12 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     var autoSpeak by remember { mutableStateOf(prefs.getBoolean("auto_speak", false)) }
     var inCall by remember { mutableStateOf(false) }
     var pendingCall by remember { mutableStateOf(false) }
+    var pendingMic by remember { mutableStateOf(false) }
+    var recording by remember { mutableStateOf(false) }
+    var transcribing by remember { mutableStateOf(false) }
+    var recordElapsed by remember { mutableIntStateOf(0) }
+    val voiceRecorder = remember { VoiceRecorder(context) }
+    val recordJob = remember { mutableStateOf<Job?>(null) }
     val messages = remember {
         val restored = mutableStateListOf<ChatLine>()
         try {
@@ -712,19 +838,113 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 
     val recognizerAvailable = remember { SpeechRecognizer.isRecognitionAvailable(context) }
+    // Fallback only: the phone recognizer hears Maltese as English
+    // gibberish on this device, so it is used only when no server is
+    // connected or server transcription fails.
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!spoken.isNullOrBlank()) {
+            if (autoSpeak) send(spoken) else input = spoken
+        }
+    }
+    fun launchPhoneRecognizer() {
+        if (!recognizerAvailable) {
+            error = "Speech recognition is not available on this device."
+            return
+        }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "mt-MT")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak in Maltese or English")
+        }
+        launcher.launch(intent)
+    }
+    fun stopChatRecording() {
+        if (!recording) return
+        recording = false
+        recordJob.value?.cancel(); recordJob.value = null
+        val audioFile = voiceRecorder.stop()
+        if (audioFile == null) {
+            error = "That was too short to hear. Tap the mic and try again."
+            return
+        }
+        transcribing = true
+        error = ""
+        val hint = malteseHintFrom(messages.lastOrNull { !it.fromUser }?.text ?: "", mode)
+        scope.launch {
+            try {
+                val text = transcribeAudio(endpoint, audioFile, hint)
+                when {
+                    text == null -> {
+                        error = "Mina's server couldn't transcribe that — trying the phone's recognizer instead."
+                        launchPhoneRecognizer()
+                    }
+                    text.isBlank() -> error = "I didn't catch that. Tap the mic and speak a little closer."
+                    autoSpeak -> send(text)
+                    else -> input = text
+                }
+            } finally {
+                transcribing = false
+            }
+        }
+    }
+    fun cancelChatRecording() {
+        recording = false
+        recordJob.value?.cancel(); recordJob.value = null
+        voiceRecorder.cancel()
+    }
+    fun startChatRecording() {
+        if (recording || transcribing || busy || inCall) return
+        if (endpoint.isBlank()) {
+            launchPhoneRecognizer()
+            return
+        }
+        stopSpeaking()
+        error = ""
+        try {
+            voiceRecorder.start()
+        } catch (e: Exception) {
+            error = "The microphone had a problem — trying the phone's recognizer instead."
+            launchPhoneRecognizer()
+            return
+        }
+        recording = true
+        recordElapsed = 0
+        recordJob.value = scope.launch {
+            while (recording) {
+                delay(500)
+                recordElapsed++
+                if (recordElapsed >= 60) { // 30 seconds max
+                    stopChatRecording()
+                    break
+                }
+            }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            recordJob.value?.cancel()
+            voiceRecorder.cancel()
+        }
+    }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
-            if (pendingCall) { pendingCall = false; inCall = true }
+            when {
+                pendingCall -> { pendingCall = false; inCall = true }
+                pendingMic -> { pendingMic = false; startChatRecording() }
+            }
         } else {
             pendingCall = false
+            pendingMic = false
             error = "Microphone permission is needed to talk with Mina. Allow it in Settings > Apps > MaltiMate > Permissions."
         }
     }
     fun startCall() {
         if (busy || inCall) return
+        cancelChatRecording()
         error = ""
-        if (!recognizerAvailable) {
-            error = "Speech recognition is not available on this phone, so voice calls can't start. You can still chat by typing."
+        if (endpoint.isBlank() && !recognizerAvailable) {
+            error = "Voice calls need Mina's AI server (for hearing your Maltese) or phone speech recognition. Connect a server in Settings."
             return
         }
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -740,14 +960,9 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
             startCall()
         }
     }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (!spoken.isNullOrBlank()) {
-            if (autoSpeak) send(spoken) else input = spoken
-        }
-    }
     if (inCall) {
         CallScreen(
+            endpoint = endpoint,
             mode = mode,
             level = level,
             onUserLine = { addLine(ChatLine(it, true)) },
@@ -818,10 +1033,50 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
             items(messages) { m -> Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.fromUser) Arrangement.End else Arrangement.Start) { Surface(color = if (m.fromUser) Blue else Color.White, shape = RoundedCornerShape(18.dp), modifier = Modifier.widthIn(max = 310.dp)) { Column(Modifier.padding(13.dp)) { Text(renderMarkdown(m.text), color = if (m.fromUser) Color.White else Navy); if (!m.fromUser) TextButton(onClick = { speak(speakSegmentsFor(m)) {} }) { Icon(Icons.Default.VolumeUp, null); Text("Listen") } } } } }
         }
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        if (recording) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.FiberManualRecord, contentDescription = null, tint = Color(0xFFD64545), modifier = Modifier.size(14.dp))
+                Text(
+                    "Recording… ${recordElapsed / 2}s — speak in Maltese or English, tap stop when done",
+                    color = Color(0xFFD64545),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        if (transcribing) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Text("Mina is listening to your recording…", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+            }
+        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedTextField(value = input, onValueChange = { input = it }, modifier = Modifier.weight(1f), placeholder = { Text("Write or speak...") }, maxLines = 3)
-            IconButton(onClick = { if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) } else if (recognizerAvailable) { val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply { putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM); putExtra(RecognizerIntent.EXTRA_LANGUAGE, "mt-MT"); putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak in Maltese or English") }; launcher.launch(i) } else error = "Speech recognition is not available on this device." }) { Icon(Icons.Default.Mic, null, tint = Blue) }
-            IconButton(enabled = input.isNotBlank() && !busy, onClick = { send(input) }) { Icon(Icons.Default.Send, null, tint = Blue) }
+            if (recording) {
+                IconButton(onClick = { cancelChatRecording() }) {
+                    Icon(Icons.Default.Close, contentDescription = "Cancel recording", tint = Color.Gray)
+                }
+            }
+            IconButton(
+                enabled = !transcribing && !busy,
+                onClick = {
+                    when {
+                        recording -> stopChatRecording()
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> {
+                            pendingMic = true
+                            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                        else -> startChatRecording()
+                    }
+                }
+            ) {
+                Icon(
+                    if (recording) Icons.Default.Stop else Icons.Default.Mic,
+                    contentDescription = if (recording) "Stop recording" else "Record voice message",
+                    tint = if (recording) Color(0xFFD64545) else Blue
+                )
+            }
+            IconButton(enabled = input.isNotBlank() && !busy && !recording, onClick = { send(input) }) { Icon(Icons.Default.Send, null, tint = Blue) }
         }
         if (busy) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -831,7 +1086,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 
-private enum class CallStatus { Listening, Thinking, Speaking, Paused, Error }
+private enum class CallStatus { Listening, Transcribing, Thinking, Speaking, Paused, Error }
 
 /**
  * AirLearn-style live voice call with Mina: listen -> think -> speak ->
@@ -841,6 +1096,7 @@ private enum class CallStatus { Listening, Thinking, Speaking, Paused, Error }
  */
 @Composable
 fun CallScreen(
+    endpoint: String,
     mode: String,
     level: String,
     onUserLine: (String) -> Unit,
@@ -863,7 +1119,12 @@ fun CallScreen(
     var failures by remember { mutableIntStateOf(0) }
     var ended by remember { mutableStateOf(false) }
     var listening by remember { mutableStateOf(false) }
+    var heardSpeech by remember { mutableStateOf(false) }
     val loopJob = remember { mutableStateOf<Job?>(null) }
+    val voiceRecorder = remember { VoiceRecorder(context) }
+    // Invalidates in-flight recording/transcription when the call
+    // ends or Mina is interrupted, so nothing double-sends.
+    val generation = remember { mutableIntStateOf(0) }
     val recognizer = remember {
         if (SpeechRecognizer.isRecognitionAvailable(context)) SpeechRecognizer.createSpeechRecognizer(context) else null
     }
@@ -956,8 +1217,97 @@ fun CallScreen(
         }
     }
 
+    fun handleMiss() {
+        failures++
+        status = CallStatus.Listening
+        if (failures >= 4) {
+            failures = 0
+            hint = "I didn't catch that. Speak a little closer to the phone, in Maltese or English."
+            scheduleListen(1800)
+        } else {
+            scheduleListen(500)
+        }
+    }
+
+    // Primary path: record until ~1.2s of silence after speech, then
+    // let Mina's server transcribe it. Gemini hears Maltese properly;
+    // the phone recognizer hears it as English gibberish.
+    fun startServerListening() {
+        if (ended || listening || status == CallStatus.Thinking || status == CallStatus.Speaking || status == CallStatus.Transcribing || status == CallStatus.Error) return
+        listening = true
+        heardSpeech = false
+        status = CallStatus.Listening
+        partial = ""
+        val gen = ++generation.intValue
+        loopJob.value = scope.launch {
+            try {
+                voiceRecorder.start()
+            } catch (e: Exception) {
+                listening = false
+                if (!ended && generation.intValue == gen) {
+                    status = CallStatus.Paused
+                    hint = "The microphone had a problem. Tap below to try again."
+                }
+                return@launch
+            }
+            val startedAt = System.currentTimeMillis()
+            var lastSpeechAt = startedAt
+            var speech = false
+            while (!ended && generation.intValue == gen) {
+                delay(100)
+                val now = System.currentTimeMillis()
+                if (voiceRecorder.maxAmplitude() > 1800) {
+                    speech = true
+                    heardSpeech = true
+                    lastSpeechAt = now
+                }
+                val elapsedMs = now - startedAt
+                if (speech && elapsedMs > 800 && now - lastSpeechAt >= 1200) break
+                if (!speech && elapsedMs >= 8000) break
+                if (elapsedMs >= 20000) break
+            }
+            if (ended || generation.intValue != gen) {
+                voiceRecorder.cancel()
+                listening = false
+                return@launch
+            }
+            val audioFile = voiceRecorder.stop()
+            listening = false
+            if (!speech || audioFile == null) {
+                audioFile?.delete()
+                if (!ended && generation.intValue == gen) handleMiss()
+                return@launch
+            }
+            status = CallStatus.Transcribing
+            val text = transcribeAudio(endpoint, audioFile, malteseHintFrom(lastMina, mode))
+            if (ended || generation.intValue != gen) return@launch
+            when {
+                text == null -> {
+                    failures++
+                    if (failures >= 3) {
+                        failures = 0
+                        status = CallStatus.Paused
+                        hint = "Mina's server couldn't hear that. Check your internet, then tap to talk again."
+                    } else {
+                        hint = "That didn't reach Mina's server. Trying again…"
+                        status = CallStatus.Listening
+                        scheduleListen(1500)
+                    }
+                }
+                text.isBlank() -> handleMiss()
+                else -> handleFinal(text)
+            }
+        }
+    }
+
     fun startListening() {
-        if (ended || listening || status == CallStatus.Thinking || status == CallStatus.Speaking || status == CallStatus.Error) return
+        // Server transcription when connected; phone recognizer only
+        // as the offline fallback.
+        if (endpoint.isNotBlank()) {
+            startServerListening()
+            return
+        }
+        if (ended || listening || status == CallStatus.Thinking || status == CallStatus.Speaking || status == CallStatus.Transcribing || status == CallStatus.Error) return
         val rec = recognizer
         if (rec == null) {
             status = CallStatus.Error
@@ -986,6 +1336,9 @@ fun CallScreen(
 
     fun interrupt() {
         if (status != CallStatus.Speaking || ended) return
+        generation.intValue++
+        voiceRecorder.cancel()
+        listening = false
         currentStop()
         status = CallStatus.Listening
         hint = ""
@@ -995,6 +1348,9 @@ fun CallScreen(
     fun endCall() {
         if (ended) return
         ended = true
+        generation.intValue++
+        voiceRecorder.cancel()
+        listening = false
         loopJob.value?.cancel()
         try { recognizer?.cancel() } catch (e: Exception) { /* already stopped */ }
         currentStop()
@@ -1004,11 +1360,11 @@ fun CallScreen(
     DisposableEffect(Unit) {
         view.keepScreenOn = true
         val rec = recognizer
-        if (rec == null) {
+        if (rec == null && endpoint.isBlank()) {
             status = CallStatus.Error
-            hint = "Speech recognition is not available on this phone, so voice calls can't run. You can still chat by typing."
+            hint = "Voice calls need Mina's AI server (for hearing your Maltese) or phone speech recognition. Connect a server in Settings."
         } else {
-            rec.setRecognitionListener(object : RecognitionListener {
+            rec?.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     if (!ended && status != CallStatus.Thinking && status != CallStatus.Speaking) status = CallStatus.Listening
                 }
@@ -1047,6 +1403,8 @@ fun CallScreen(
         }
         onDispose {
             ended = true
+            generation.intValue++
+            voiceRecorder.cancel()
             loopJob.value?.cancel()
             try { recognizer?.cancel() } catch (e: Exception) { /* already stopped */ }
             try { recognizer?.destroy() } catch (e: Exception) { /* already destroyed */ }
@@ -1064,6 +1422,7 @@ fun CallScreen(
 
     val statusText = when (status) {
         CallStatus.Listening -> "Listening… speak now"
+        CallStatus.Transcribing -> "Mina is hearing you…"
         CallStatus.Thinking -> "Mina is thinking…"
         CallStatus.Speaking -> "Mina is speaking… tap to interrupt"
         CallStatus.Paused -> "Paused"
@@ -1094,6 +1453,7 @@ fun CallScreen(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             when (status) {
                 CallStatus.Listening -> Icon(Icons.Default.Mic, contentDescription = null, tint = Color(0xFF7BE3A8))
+                CallStatus.Transcribing -> CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
                 CallStatus.Thinking -> CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
                 CallStatus.Speaking -> Icon(Icons.Default.VolumeUp, contentDescription = null, tint = Color(0xFF7BE3A8))
                 else -> Icon(Icons.Default.MicOff, contentDescription = null, tint = Color(0xFFFFB4A2))
@@ -1102,7 +1462,10 @@ fun CallScreen(
         }
         if (status == CallStatus.Listening) {
             Text(
-                partial.ifBlank { "Say something in Maltese or English…" },
+                partial.ifBlank {
+                    if (heardSpeech && endpoint.isNotBlank()) "I hear you… keep talking, then pause"
+                    else "Say something in Maltese or English…"
+                },
                 color = Color(0xFFD8E1F2),
                 style = MaterialTheme.typography.bodyLarge,
                 fontStyle = FontStyle.Italic

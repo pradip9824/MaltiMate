@@ -7,7 +7,8 @@ const { MsEdgeTTS, OUTPUT_FORMAT } = msEdgeTts;
 const app = express();
 app.set('trust proxy', 1);
 app.use(cors());
-app.use(express.json({ limit: '1mb' }));
+// 8mb so /transcribe can accept ~5mb of audio as base64 (~6.7mb).
+app.use(express.json({ limit: '8mb' }));
 
 // --- AI providers (all OpenAI-compatible chat-completions APIs) ---
 const PROVIDERS = {
@@ -291,9 +292,113 @@ async function geminiChat(apiKey, model, system, history, message) {
   return last;
 }
 
+// --- Speech transcription (Gemini audio understanding) ---
+// The phone's built-in recognizer falls back to English on some
+// devices and hears Maltese as English gibberish ("ilma" -> "Elma").
+// Gemini transcribes Maltese properly, so the app records audio and
+// sends it here instead.
+const lastWorkingTranscribeModel = { current: null };
+const TRANSCRIBE_MIME_TYPES = new Set(['audio/mp4', 'audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/aac', 'audio/flac', 'audio/webm']);
+
+async function geminiTranscribe(apiKey, model, audioBase64, mimeType, hint) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  const prompt = [
+    'Transcribe exactly what the speaker said in this audio.',
+    'The speaker is learning Maltese and may speak Maltese, English, or a mix of both.',
+    'Write Maltese words with correct Maltese spelling, including ċ, ġ, ħ and ż (for example: ilma, jekk jogħġbok, grazzi ħafna, xogħol).',
+    'Do not translate. Do not correct grammar or pronunciation. Do not add explanations, labels or quotes.',
+    'Use natural punctuation only. Output ONLY the transcript.',
+    'If the audio is unintelligible or contains no speech, output nothing at all.',
+    hint ? `Context hint (use only to disambiguate sounds; still transcribe what was actually said): ${hint}` : ''
+  ].filter(Boolean).join(' ');
+  const configs = [
+    { temperature: 0, maxOutputTokens: 500, thinkingConfig: { thinkingBudget: 0 } },
+    { temperature: 0, maxOutputTokens: 500 }
+  ];
+  let last = { ok: false, status: 0, text: '', data: {} };
+  for (const generationConfig of configs) {
+    const upstream = await fetch(url, {
+      method: 'POST',
+      headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{
+          role: 'user',
+          parts: [
+            { text: prompt },
+            { inlineData: { mimeType, data: audioBase64 } }
+          ]
+        }],
+        generationConfig
+      })
+    });
+    const data = await upstream.json().catch(() => ({}));
+    const text = (data.candidates?.[0]?.content?.parts || [])
+      .map(part => part.text || '').join('').trim()
+      .replace(/^["“]|["”]$/g, '').trim();
+    // Empty text is a valid result (unintelligible audio), not a failure.
+    last = { ok: upstream.ok, status: upstream.status, text, data };
+    if (last.ok || upstream.status !== 400) return last;
+    console.error('Gemini transcribe config rejected, retrying plain', model, upstream.status,
+      String(data?.error?.message || '').slice(0, 200));
+  }
+  return last;
+}
+
+app.post('/transcribe', async (req, res) => {
+  try {
+    if (rateLimited(req.ip || 'unknown')) {
+      return res.status(429).json({ error: 'Too many requests — please wait a minute and try again.' });
+    }
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) return res.status(503).json({ error: 'Transcription is not configured on the server.' });
+    const audioBase64 = String(req.body?.audioBase64 ?? '').replace(/\s/g, '');
+    const mimeType = String(req.body?.mimeType ?? 'audio/mp4').toLowerCase().split(';')[0].trim();
+    const hint = String(req.body?.hint ?? '').slice(0, 500);
+    if (!audioBase64) return res.status(400).json({ error: 'Audio is required.' });
+    if (!TRANSCRIBE_MIME_TYPES.has(mimeType)) {
+      return res.status(400).json({ error: `Unsupported audio type: ${mimeType}` });
+    }
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(audioBase64)) {
+      return res.status(400).json({ error: 'Audio must be base64.' });
+    }
+    const decodedBytes = Math.floor(audioBase64.length * 3 / 4);
+    if (decodedBytes > 5_000_000) {
+      return res.status(413).json({ error: 'Audio is too large (max about 5 MB).' });
+    }
+    let models = modelsToTryFor('gemini', PROVIDERS.gemini);
+    const remembered = lastWorkingTranscribeModel.current;
+    if (remembered && models.includes(remembered)) {
+      models = [remembered, ...models.filter(model => model !== remembered)];
+    }
+    let failure = null;
+    for (const model of models) {
+      const result = await geminiTranscribe(apiKey, model, audioBase64, mimeType, hint);
+      if (result.ok) {
+        lastWorkingTranscribeModel.current = model;
+        return res.json({ text: result.text, model });
+      }
+      failure = { ...result, model };
+      if (result.status !== 404 && result.status !== 429) break;
+      if (lastWorkingTranscribeModel.current === model) lastWorkingTranscribeModel.current = null;
+      console.error('Transcribe model unavailable, trying next', model, result.status);
+    }
+    const detail = String(failure?.data?.error?.message || '').slice(0, 300);
+    console.error('Transcribe upstream error', failure?.model, failure?.status, detail);
+    return res.status(502).json({
+      error: 'Transcription failed. Please try again.',
+      model: failure?.model || null,
+      status: failure?.status || 0,
+      detail
+    });
+  } catch (err) {
+    console.error('Transcribe error', err);
+    return res.status(500).json({ error: 'Unexpected server error.' });
+  }
+});
+
 app.get('/health', (_req, res) => {
   const provider = pickProvider();
-  res.json({ ok: true, service: 'MaltiMate AI', version: '1.4.0', provider: provider || 'none', model: provider ? (lastWorkingModel.get(provider) || null) : null });
+  res.json({ ok: true, service: 'MaltiMate AI', version: '1.5.0', provider: provider || 'none', model: provider ? (lastWorkingModel.get(provider) || null) : null });
 });
 
 app.post('/chat', async (req, res) => {

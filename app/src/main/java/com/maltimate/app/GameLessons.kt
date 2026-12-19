@@ -55,7 +55,7 @@ data class GameUnit(
 
 data class GameLesson(val id: String, val unit: GameUnit, val indexInUnit: Int, val title: String)
 
-private val gameUnits = listOf(
+val gameUnits = listOf(
     GameUnit("greetings", "Greetings", "Say hello like a local", Color(0xFF58CC02), "👋", listOf(
         Vocab("Bonġu", "bon-joo", "Good morning"),
         Vocab("Bonswa", "bon-swa", "Good evening"),
@@ -320,7 +320,7 @@ private val vocabEmoji: Map<String, String> = mapOf(
 )
 
 /** Emoji picture for this item, or "" if it has no sensible picture. */
-private val Vocab.picture: String get() = emoji.ifBlank { vocabEmoji[maltese] ?: "" }
+val Vocab.picture: String get() = emoji.ifBlank { vocabEmoji[maltese] ?: "" }
 
 // Short sentence pairs for the "Translate this sentence" exercise,
 // keyed by unit id. Fenku says one side in a speech bubble and the
@@ -558,6 +558,7 @@ fun GameLessonsScreen(
     streak: Int,
     completedIds: Set<String>,
     onLessonComplete: (String, Int) -> Unit,
+    onGames: () -> Unit = {},
     phrasebook: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -636,6 +637,14 @@ fun GameLessonsScreen(
                 Text("Finish a lesson to unlock the next. Earn XP, keep your streak!", color = Color.Gray)
                 Spacer(Modifier.height(10.dp))
                 FenkuSpeech("Ejja! 🐾 (Let's go — your next lesson is waiting!)", Modifier.fillMaxWidth(), fenkuSize = 72.dp)
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = onGames,
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7B4BA6))
+                ) {
+                    Text("🎮  Mini-games — Lightning, Memory & Falling Words", fontWeight = FontWeight.Bold)
+                }
                 Spacer(Modifier.height(6.dp))
             }
             for (unit in gameUnits) {
@@ -806,6 +815,10 @@ private fun LessonPlayer(
 
     fun answer(exercise: Exercise, correct: Boolean, correctAnswer: String, note: String = "") {
         if (feedback != null) return
+        if (exercise.type == ExerciseType.Speaking && !note.startsWith("Skipped")) {
+            val prefs = context.getSharedPreferences("maltimate", 0)
+            bumpCounter(prefs, "ach_speaking_done")
+        }
         if (correct) {
             if (!exercise.requeued) correctFirstTry++
             tones.startTone(ToneGenerator.TONE_PROP_ACK, 150)
@@ -839,6 +852,10 @@ private fun LessonPlayer(
     LaunchedEffect(finished) {
         if (finished && !awarded) {
             awarded = true
+            if (hearts == 5 && correctFirstTry >= initialCount) {
+                val prefs = context.getSharedPreferences("maltimate", 0)
+                bumpCounter(prefs, "ach_perfect_lessons")
+            }
             onComplete(xpEarned)
         }
     }

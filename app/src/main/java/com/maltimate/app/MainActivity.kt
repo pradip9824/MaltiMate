@@ -448,6 +448,39 @@ fun MaltiMateApp() {
     var gameCompleted by remember {
         mutableStateOf((prefs.getString("game_completed", "") ?: "").split(",").filter { it.isNotBlank() }.toSet())
     }
+    var achievementQueue by remember { mutableStateOf<List<Achievement>>(emptyList()) }
+    var retroBadges by remember { mutableStateOf<List<Achievement>>(emptyList()) }
+    var callActive by remember { mutableStateOf(false) }
+    var gamesReturnTab by remember { mutableIntStateOf(0) }
+    fun checkAchievements() {
+        val stats = loadAchievementStats(prefs, gameCompleted.size, xp, streak)
+        val newly = evaluateAchievements(prefs, stats)
+        if (newly.isNotEmpty()) achievementQueue = achievementQueue + newly
+    }
+    // Retroactively unlock badges earned before v2.2.0, shown once.
+    LaunchedEffect(Unit) {
+        if (!prefs.getBoolean("ach_initialized", false)) {
+            val stats = loadAchievementStats(prefs, gameCompleted.size, xp, streak)
+            val earned = evaluateAchievements(prefs, stats)
+            prefs.edit().putBoolean("ach_initialized", true).apply()
+            if (earned.isNotEmpty()) retroBadges = earned
+        }
+    }
+    fun awardPracticeXp(xpEarned: Int) {
+        xp += xpEarned
+        val today = java.time.LocalDate.now()
+        val last = prefs.getString("last_practice_date", "") ?: ""
+        streak = when (last) {
+            today.toString() -> maxOf(streak, 1)
+            today.minusDays(1).toString() -> streak + 1
+            else -> 1
+        }
+        prefs.edit()
+            .putInt("game_xp", xp)
+            .putInt("streak", streak)
+            .putString("last_practice_date", today.toString())
+            .apply()
+    }
     fun onGameLessonComplete(lessonId: String, xpEarned: Int) {
         xp += xpEarned
         gameCompleted = gameCompleted + lessonId
@@ -464,6 +497,7 @@ fun MaltiMateApp() {
             .putInt("streak", streak)
             .putString("last_practice_date", today.toString())
             .apply()
+        checkAchievements()
     }
     // endpoint = custom server saved in Settings ("" = built-in).
     var endpoint by remember { mutableStateOf(prefs.getString("endpoint", "") ?: "") }
@@ -667,7 +701,7 @@ fun MaltiMateApp() {
         }
     }) { pad ->
         when (tab) {
-            0 -> HomeScreen(gameCompleted.size, streak, xp, { tab = 1 }, { tab = 2 }, { callSignal++; tab = 2 }, { daySignal++; tab = 2 }, { shareMaltiMate(context) }, Modifier.padding(pad))
+            0 -> HomeScreen(gameCompleted.size, streak, xp, { tab = 1 }, { tab = 2 }, { callSignal++; tab = 2 }, { daySignal++; tab = 2 }, { gamesReturnTab = 0; tab = 4 }, { shareMaltiMate(context) }, Modifier.padding(pad))
             1 -> GameLessonsScreen(
                 endpoint = effectiveEndpoint,
                 speak = { segments, onDone -> speakNatural(segments, onDone) },
@@ -676,13 +710,34 @@ fun MaltiMateApp() {
                 streak = streak,
                 completedIds = gameCompleted,
                 onLessonComplete = { id, earned -> onGameLessonComplete(id, earned) },
+                onGames = { gamesReturnTab = 1; tab = 4 },
                 phrasebook = {
                     LessonsScreen(completed, { lesson -> speakNatural(listOf(SpeakSegment("mt", lesson.maltese))) }, { completed++; prefs.edit().putInt("completed", completed).apply() })
                 },
                 modifier = Modifier.padding(pad)
             )
-            2 -> ChatScreen(effectiveEndpoint, { segments, onDone -> speakNatural(segments, onDone) }, { stopSpeaking() }, callSignal, { callSignal = 0 }, daySignal, { daySignal = 0 }, Modifier.padding(pad))
-            else -> ProgressScreen(gameCompleted.size, streak, xp, Modifier.padding(pad))
+            2 -> ChatScreen(
+                effectiveEndpoint, { segments, onDone -> speakNatural(segments, onDone) }, { stopSpeaking() },
+                callSignal, { callSignal = 0 }, daySignal, { daySignal = 0 },
+                onChatMessage = { bumpCounter(prefs, "ach_chat_messages"); checkAchievements() },
+                onCallStarted = { callActive = true; bumpCounter(prefs, "ach_calls") },
+                onCallEnded = { callActive = false; checkAchievements() },
+                modifier = Modifier.padding(pad)
+            )
+            4 -> GamesScreen(
+                completedIds = gameCompleted,
+                speak = { segments, onDone -> speakNatural(segments, onDone) },
+                stopSpeaking = { stopSpeaking() },
+                onBack = { tab = gamesReturnTab },
+                onGameFinished = { earned -> awardPracticeXp(earned); checkAchievements() },
+                modifier = Modifier.padding(pad)
+            )
+            else -> ProgressScreen(
+                gameCompleted.size, streak, xp,
+                loadAchievementStats(prefs, gameCompleted.size, xp, streak),
+                unlockedAchievements(prefs),
+                Modifier.padding(pad)
+            )
         }
     }
     if (showWelcome) AlertDialog(
@@ -698,6 +753,13 @@ fun MaltiMateApp() {
         },
         confirmButton = { Button(onClick = { prefs.edit().putBoolean("welcome_seen", true).apply(); showWelcome = false }) { Text("Start learning") } }
     )
+    if (retroBadges.isNotEmpty() && !showWelcome) {
+        RetroAchievementsDialog(retroBadges) { retroBadges = emptyList() }
+    } else if (achievementQueue.isNotEmpty() && !callActive && !showWelcome) {
+        AchievementUnlockDialog(achievementQueue.first(), achievementQueue.size - 1) {
+            achievementQueue = achievementQueue.drop(1)
+        }
+    }
     if (showSettings) AlertDialog(onDismissRequest = { showSettings = false }, title = { Text("Settings") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Mina's AI server is built in — chat, voice call, natural voices and pronunciation checking work straight away. The AI key stays on the server, not in this app.", style = MaterialTheme.typography.bodySmall)
@@ -718,7 +780,7 @@ fun MaltiMateApp() {
     }, confirmButton = { TextButton(onClick = { prefs.edit().putString("endpoint", endpoint.trim()).putString("voice", voice).apply(); showSettings = false }) { Text("Save") } }, dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel") } })
 }
 
-@Composable fun HomeScreen(done: Int, streak: Int, xp: Int, onLessons: () -> Unit, onChat: () -> Unit, onCall: () -> Unit, onNormalDay: () -> Unit, onShare: () -> Unit, modifier: Modifier = Modifier) {
+@Composable fun HomeScreen(done: Int, streak: Int, xp: Int, onLessons: () -> Unit, onChat: () -> Unit, onCall: () -> Unit, onNormalDay: () -> Unit, onGames: () -> Unit, onShare: () -> Unit, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Card(colors = CardDefaults.cardColors(containerColor = Navy), shape = RoundedCornerShape(24.dp)) {
             Row(Modifier.fillMaxWidth().padding(22.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -740,6 +802,7 @@ fun MaltiMateApp() {
         Text("Continue learning", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Card(onClick = onChat, colors = CardDefaults.cardColors(containerColor = Color.White)) { Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(48.dp).background(Color(0xFFE9EEFF), CircleShape), contentAlignment = Alignment.Center) { Text("👩🏻‍🏫", style = MaterialTheme.typography.headlineSmall) }; Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text("Talk with Mina", fontWeight = FontWeight.Bold); Text("Roleplays, voice chat and corrections with your tutor", style = MaterialTheme.typography.bodySmall, color = Color.Gray) }; Icon(Icons.Default.ChevronRight, null) } }
         Card(onClick = onNormalDay, colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3D6))) { Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(48.dp).background(Color(0xFFFFE3A3), CircleShape), contentAlignment = Alignment.Center) { Text("☀️", style = MaterialTheme.typography.headlineSmall) }; Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text("Talk about your day", fontWeight = FontWeight.Bold); Text("Normal day conversation with Mina — morning to night", style = MaterialTheme.typography.bodySmall, color = Color.Gray) }; Icon(Icons.Default.ChevronRight, null) } }
+        Card(onClick = onGames, colors = CardDefaults.cardColors(containerColor = Color(0xFFF1E8FF))) { Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(48.dp).background(Color(0xFFDCC6FF), CircleShape), contentAlignment = Alignment.Center) { Text("🎮", style = MaterialTheme.typography.headlineSmall) }; Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text("Mini-games", fontWeight = FontWeight.Bold); Text("⚡ Lightning · 🃏 Memory Pairs · 🌧️ Falling Words — bonus XP!", style = MaterialTheme.typography.bodySmall, color = Color.Gray) }; Icon(Icons.Default.ChevronRight, null) } }
         Button(onClick = onCall, modifier = Modifier.fillMaxWidth().height(56.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E9E6A))) {
             Icon(Icons.Default.Call, contentDescription = null)
             Spacer(Modifier.width(10.dp))
@@ -778,7 +841,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
-@Composable fun ChatScreen(endpoint: String, speak: (List<SpeakSegment>, () -> Unit) -> Unit, stopSpeaking: () -> Unit, callSignal: Int, onCallSignalConsumed: () -> Unit, daySignal: Int, onDaySignalConsumed: () -> Unit, modifier: Modifier = Modifier) {
+@Composable fun ChatScreen(endpoint: String, speak: (List<SpeakSegment>, () -> Unit) -> Unit, stopSpeaking: () -> Unit, callSignal: Int, onCallSignalConsumed: () -> Unit, daySignal: Int, onDaySignalConsumed: () -> Unit, onChatMessage: () -> Unit = {}, onCallStarted: () -> Unit = {}, onCallEnded: () -> Unit = {}, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("maltimate", 0) }
     val scope = rememberCoroutineScope()
@@ -906,6 +969,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     fun send(raw: String) {
         val question = raw.trim()
         if (question.isBlank() || busy || inCall) return
+        onChatMessage()
         input = ""; error = ""
         addLine(ChatLine(question, true))
         if (endpoint.isBlank()) {
@@ -1039,6 +1103,9 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
+    LaunchedEffect(inCall) {
+        if (inCall) onCallStarted()
+    }
     LaunchedEffect(callSignal) {
         if (callSignal > 0) {
             onCallSignalConsumed()
@@ -1065,7 +1132,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
             onMinaLine = { addLine(it) },
             speak = speak,
             stopSpeaking = stopSpeaking,
-            onEnd = { inCall = false },
+            onEnd = { inCall = false; onCallEnded() },
             modifier = modifier
         )
         return
@@ -1620,12 +1687,13 @@ fun CallScreen(
     }
 }
 
-@Composable fun ProgressScreen(done: Int, streak: Int, xp: Int, modifier: Modifier = Modifier) {
+@Composable fun ProgressScreen(done: Int, streak: Int, xp: Int, achievementStats: AchievementStats, unlockedBadges: Map<String, String>, modifier: Modifier = Modifier) {
     val total = 39
-    Column(modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Your progress", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Card(colors = CardDefaults.cardColors(containerColor = Color.White)) { Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("Learning journey", fontWeight = FontWeight.Bold); Text("$done of $total game lessons completed", style = MaterialTheme.typography.headlineMedium, color = Blue, fontWeight = FontWeight.Bold); LinearProgressIndicator(progress = { (done.coerceAtMost(total).toFloat() / total) }, modifier = Modifier.fillMaxWidth()); Text("${done.coerceAtMost(total)} of $total lessons completed", color = Color.Gray) } }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { StatCard("Lessons", done.toString(), Icons.Default.MenuBook, Modifier.weight(1f)); StatCard("Current streak", "$streak days", Icons.Default.LocalFireDepartment, Modifier.weight(1f)); StatCard("Total XP", xp.toString(), Icons.Default.Star, Modifier.weight(1f)) }
+        AchievementsSection(achievementStats, unlockedBadges)
         Text("Keep practising a little every day. Your progress is saved on this device.", color = Color.Gray)
     }
 }

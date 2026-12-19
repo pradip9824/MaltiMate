@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: maltimate-ai
+    runtime: node
+    plan: free
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      # Set ONE of these API keys in the Render dashboard (free Gemini key
+      # from Google AI Studio works well). Never commit real keys.
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: AI_PROVIDER
+        sync: false
+      - key: GEMINI_MODEL
+        sync: false
+      - key: GROQ_MODEL
+        sync: false
+      - key: OPENAI_MODEL
+        sync: false

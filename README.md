@@ -1,66 +1,46 @@
 # MaltiMate — Android project
 
-A starter Android app for learning Maltese. It includes a Compose UI, beginner lesson cards, local lesson-completion tracking, Android speech-to-text input, Android text-to-speech playback, and an optional AI tutor backend.
+A Maltese-learning Android app with **Mina**, a TalkPal-style conversation tutor. It includes a Compose UI, 20 practical lesson cards, local progress tracking, Android speech-to-text input, text-to-speech playback, scenario roleplays (café, bus, work, shopping, doctor, small talk), Beginner/Intermediate levels, an auto-speak voice loop, saved chat history, and a built-in **offline tutor** so Mina answers usefully with no server at all. An optional backend enables full AI chat.
 
 ## Important capabilities and limits
 
-- **AI conversation:** requires the included backend to be deployed and configured. The Android app does not contain an API key.
-- **Voice input:** uses Android's installed speech-recognition service. Recognition language availability depends on the device/provider; Maltese may not be offered on every phone. If Maltese is unavailable, choose English in the system recognizer or use the keyboard.
-- **Voice output:** uses Android TextToSpeech. Maltese voice availability depends on installed TTS engines and language packs. If Maltese is unavailable, install a compatible voice or use the text lesson.
-- **Progress:** starter version stores lesson count locally on the device. The initial streak display is a placeholder and is not yet date-calculated.
-- This is a starter project, not a signed production release. The debug APK is suitable for testing only.
+- **Offline Mina:** works with no server and no API key. She handles greetings, café/bus/work/shopping/doctor phrases, numbers, "how do you say…?" for common words, and gentle spelling corrections.
+- **Full AI chat:** requires the included backend deployed with an AI API key (free Gemini key works). The Android app never contains an API key.
+- **Voice input:** uses Android's installed speech-recognition service. Maltese availability depends on the device/provider; if unavailable, choose English in the system recognizer or use the keyboard.
+- **Voice output:** uses Android TextToSpeech. Maltese voice availability depends on installed TTS engines/language packs.
+- **Progress & chat history:** stored locally on the device.
+- Release APKs are signed with the project's release key (kept in GitHub Actions secrets, never in the repo). Debug APKs may not install on some phones (e.g. HyperOS) — use the signed release APK.
 
 ## Build the Android app
 
-1. Install Android Studio (current stable) on a computer.
-2. Extract this folder and open the `MaltiMate` folder in Android Studio.
-3. Allow Gradle sync and install Android SDK Platform 35 if prompted.
-4. Select **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
-5. The debug APK will be at `app/build/outputs/apk/debug/app-debug.apk`.
-6. Copy it to your Android phone and install it. You may need to allow installation from that file manager.
+Push to `main` (or run **Actions → Build MaltiMate APK → Run workflow**). CI builds debug + signed release APKs and uploads them as artifacts. Signed releases are also published under **Releases** — download `MaltiMate.apk` from the latest release to install/update on a phone.
 
-### Build automatically with GitHub Actions
+Or build locally with Android Studio (current stable), SDK Platform 35, JDK 17.
 
-1. Create a GitHub repository and upload the contents of this folder.
-2. Open **Actions** → **Build MaltiMate APK** → **Run workflow** (or push to `main`).
-3. When complete, open the workflow run and download the `MaltiMate-debug-apk` artifact.
+## Enable full AI chat (free: Gemini + Render)
 
-## Enable real AI chat
+### 1. Get a free Gemini API key
+1. Go to [Google AI Studio](https://aistudio.google.com/apikey) and sign in with a Google account.
+2. Click **Create API key** and copy the key. Keep it secret — never put it in the app or commit it to GitHub.
 
-Deploy the `backend` folder to a Node.js host that supports Node 20+ and HTTPS.
+(Alternatives: a [Groq](https://console.groq.com/keys) key or an OpenAI key also work — the backend picks Gemini first, then Groq, then OpenAI, or set `AI_PROVIDER` to force one.)
 
-Set these environment variables on the server:
+### 2. Deploy the backend on Render (free)
+1. Create a free account at [render.com](https://render.com) and connect your GitHub.
+2. **New → Blueprint**, select this repository. Render reads `render.yaml` and creates the `maltimate-ai` web service from the `backend/` folder.
+3. When prompted for environment variables, paste your key into `GEMINI_API_KEY` (leave the others blank).
+4. Deploy. When it's live, open `https://YOUR-SERVICE.onrender.com/health` — it should return `{"ok":true,...,"provider":"gemini"}`.
 
-- `OPENAI_API_KEY` — your API key (keep it secret; never put it in the Android app or GitHub source).
-- `OPENAI_MODEL` — optional; defaults to `gpt-4o-mini`.
-- `PORT` — optional; defaults to `3000`.
+Note: Render's free tier sleeps when idle, so Mina's first reply after a break may take ~30–60 seconds while the server wakes up. The app falls back to offline Mina if the server can't be reached.
 
-Then deploy:
+### 3. Connect the app
+In MaltiMate, tap the gear icon (top right) and enter the server base URL, e.g. `https://maltimate-ai.onrender.com` (do **not** add `/chat`). Save, then chat with Mina — scenario, level and history are sent with each message.
 
-```bash
-cd backend
-npm install
-npm start
-```
-
-Check `https://YOUR-SERVER/health`. In MaltiMate, tap the gear icon and enter the base URL, for example `https://your-service.example.com` (do not add `/chat`). The app sends requests to `/chat`.
-
-The backend expects `POST /chat` JSON:
-
-```json
-{"message":"How do I say good morning?","history":[]}
-```
-
-and returns:
-
-```json
-{"reply":"Bonġu means good morning."}
-```
-
-The backend is a minimal demo. Before public release, add authentication, request rate limits, usage limits, abuse protection, privacy disclosures, and a production hosting configuration. AI API usage may incur charges from the provider.
+Backend API: `POST /chat` with JSON `{"message":"...","history":[],"mode":"Café","level":"Beginner"}` returns `{"reply":"..."}`. `GET /health` reports the active provider without exposing keys. Requests are rate-limited to 30/minute per IP. Before a public launch, add authentication and usage limits; AI API usage beyond free tiers may incur charges from the provider.
 
 ## Project structure
 
-- `app/` — Android app (Kotlin + Jetpack Compose)
-- `backend/` — small Node.js AI proxy; protects the provider API key from the app
-- `.github/workflows/android.yml` — automated debug APK build
+- `app/` — Android app (Kotlin + Jetpack Compose, single-file UI)
+- `backend/` — small Node.js/Express AI proxy (Gemini / Groq / OpenAI); protects the provider API key from the app
+- `render.yaml` — one-click Render deployment for the backend
+- `.github/workflows/android.yml` — automated debug + signed release APK build

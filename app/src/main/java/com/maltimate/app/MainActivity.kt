@@ -109,7 +109,7 @@ data class ChatLine(
  * as English gibberish on some devices, so Mina's server (Gemini)
  * does the listening instead.
  */
-private class VoiceRecorder(private val context: android.content.Context) {
+class VoiceRecorder(private val context: android.content.Context) {
     private var recorder: MediaRecorder? = null
     private var file: File? = null
     val isRecording: Boolean get() = recorder != null
@@ -179,7 +179,7 @@ private class VoiceRecorder(private val context: android.content.Context) {
  * Returns the transcript (possibly empty if unintelligible), or null
  * if the server couldn't be reached / failed. Deletes the file.
  */
-private suspend fun transcribeAudio(endpoint: String, audioFile: File, hint: String): String? {
+suspend fun transcribeAudio(endpoint: String, audioFile: File, hint: String): String? {
     return try {
         withContext(Dispatchers.IO) {
             val base64 = Base64.encodeToString(audioFile.readBytes(), Base64.NO_WRAP)
@@ -220,7 +220,7 @@ private fun malteseHintFrom(text: String, fallback: String): String {
 }
 
 /** Remove markdown markers so a voice never reads symbols aloud. */
-private fun stripMarkdown(text: String): String =
+fun stripMarkdown(text: String): String =
     text.replace(Regex("""\*\*([^*]+)\*\*"""), "$1")
         .replace(Regex("""\*([^*]+)\*"""), "$1")
         .replace(Regex("""[*_`#]"""), "")
@@ -425,7 +425,28 @@ fun MaltiMateApp() {
     val prefs = remember { context.getSharedPreferences("maltimate", 0) }
     var tab by remember { mutableStateOf(0) }
     var completed by remember { mutableIntStateOf(prefs.getInt("completed", 0)) }
-    var streak by remember { mutableIntStateOf(prefs.getInt("streak", 1)) }
+    var streak by remember { mutableIntStateOf(prefs.getInt("streak", 0)) }
+    var xp by remember { mutableIntStateOf(prefs.getInt("game_xp", 0)) }
+    var gameCompleted by remember {
+        mutableStateOf((prefs.getString("game_completed", "") ?: "").split(",").filter { it.isNotBlank() }.toSet())
+    }
+    fun onGameLessonComplete(lessonId: String, xpEarned: Int) {
+        xp += xpEarned
+        gameCompleted = gameCompleted + lessonId
+        val today = java.time.LocalDate.now()
+        val last = prefs.getString("last_practice_date", "") ?: ""
+        streak = when (last) {
+            today.toString() -> maxOf(streak, 1)
+            today.minusDays(1).toString() -> streak + 1
+            else -> 1
+        }
+        prefs.edit()
+            .putInt("game_xp", xp)
+            .putString("game_completed", gameCompleted.joinToString(","))
+            .putInt("streak", streak)
+            .putString("last_practice_date", today.toString())
+            .apply()
+    }
     var endpoint by remember { mutableStateOf(prefs.getString("endpoint", "") ?: "") }
     var voice by remember { mutableStateOf(prefs.getString("voice", "grace") ?: "grace") }
     var showSettings by remember { mutableStateOf(false) }
@@ -624,10 +645,22 @@ fun MaltiMateApp() {
         }
     }) { pad ->
         when (tab) {
-            0 -> HomeScreen(completed, streak, { tab = 1 }, { tab = 2 }, { callSignal++; tab = 2 }, Modifier.padding(pad))
-            1 -> LessonsScreen(completed, { lesson -> speakNatural(listOf(SpeakSegment("mt", lesson.maltese))) }, { completed++; prefs.edit().putInt("completed", completed).apply() }, Modifier.padding(pad))
+            0 -> HomeScreen(gameCompleted.size, streak, xp, { tab = 1 }, { tab = 2 }, { callSignal++; tab = 2 }, Modifier.padding(pad))
+            1 -> GameLessonsScreen(
+                endpoint = endpoint,
+                speak = { segments, onDone -> speakNatural(segments, onDone) },
+                stopSpeaking = { stopSpeaking() },
+                xp = xp,
+                streak = streak,
+                completedIds = gameCompleted,
+                onLessonComplete = { id, earned -> onGameLessonComplete(id, earned) },
+                phrasebook = {
+                    LessonsScreen(completed, { lesson -> speakNatural(listOf(SpeakSegment("mt", lesson.maltese))) }, { completed++; prefs.edit().putInt("completed", completed).apply() })
+                },
+                modifier = Modifier.padding(pad)
+            )
             2 -> ChatScreen(endpoint, { segments, onDone -> speakNatural(segments, onDone) }, { stopSpeaking() }, callSignal, { callSignal = 0 }, Modifier.padding(pad))
-            else -> ProgressScreen(completed, streak, Modifier.padding(pad))
+            else -> ProgressScreen(gameCompleted.size, streak, xp, Modifier.padding(pad))
         }
     }
     if (showSettings) AlertDialog(onDismissRequest = { showSettings = false }, title = { Text("AI connection") }, text = {
@@ -644,7 +677,7 @@ fun MaltiMateApp() {
     }, confirmButton = { TextButton(onClick = { prefs.edit().putString("endpoint", endpoint.trim()).putString("voice", voice).apply(); showSettings = false }) { Text("Save") } }, dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel") } })
 }
 
-@Composable fun HomeScreen(done: Int, streak: Int, onLessons: () -> Unit, onChat: () -> Unit, onCall: () -> Unit, modifier: Modifier = Modifier) {
+@Composable fun HomeScreen(done: Int, streak: Int, xp: Int, onLessons: () -> Unit, onChat: () -> Unit, onCall: () -> Unit, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Card(colors = CardDefaults.cardColors(containerColor = Navy), shape = RoundedCornerShape(24.dp)) {
             Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -657,6 +690,7 @@ fun MaltiMateApp() {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             StatCard("Lessons done", done.toString(), Icons.Default.School, Modifier.weight(1f))
             StatCard("Day streak", streak.toString(), Icons.Default.LocalFireDepartment, Modifier.weight(1f))
+            StatCard("Total XP", xp.toString(), Icons.Default.Star, Modifier.weight(1f))
         }
         Text("Continue learning", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Card(onClick = onChat, colors = CardDefaults.cardColors(containerColor = Color.White)) { Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(48.dp).background(Color(0xFFE9EEFF), CircleShape), contentAlignment = Alignment.Center) { Text("👩🏻‍🏫", style = MaterialTheme.typography.headlineSmall) }; Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text("Talk with Mina", fontWeight = FontWeight.Bold); Text("Roleplays, voice chat and corrections with your tutor", style = MaterialTheme.typography.bodySmall, color = Color.Gray) }; Icon(Icons.Default.ChevronRight, null) } }
@@ -1523,12 +1557,12 @@ fun CallScreen(
     }
 }
 
-@Composable fun ProgressScreen(done: Int, streak: Int, modifier: Modifier = Modifier) {
-    val total = lessons.size
+@Composable fun ProgressScreen(done: Int, streak: Int, xp: Int, modifier: Modifier = Modifier) {
+    val total = 18
     Column(modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Your progress", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Card(colors = CardDefaults.cardColors(containerColor = Color.White)) { Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("Learning journey", fontWeight = FontWeight.Bold); Text("$done lessons completed", style = MaterialTheme.typography.headlineMedium, color = Blue, fontWeight = FontWeight.Bold); LinearProgressIndicator(progress = { (done.coerceAtMost(total).toFloat() / total) }, modifier = Modifier.fillMaxWidth()); Text("${done.coerceAtMost(total)} of $total lessons completed", color = Color.Gray) } }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { StatCard("Lessons", done.toString(), Icons.Default.MenuBook, Modifier.weight(1f)); StatCard("Current streak", "$streak days", Icons.Default.LocalFireDepartment, Modifier.weight(1f)) }
+        Card(colors = CardDefaults.cardColors(containerColor = Color.White)) { Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("Learning journey", fontWeight = FontWeight.Bold); Text("$done of $total game lessons completed", style = MaterialTheme.typography.headlineMedium, color = Blue, fontWeight = FontWeight.Bold); LinearProgressIndicator(progress = { (done.coerceAtMost(total).toFloat() / total) }, modifier = Modifier.fillMaxWidth()); Text("${done.coerceAtMost(total)} of $total lessons completed", color = Color.Gray) } }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { StatCard("Lessons", done.toString(), Icons.Default.MenuBook, Modifier.weight(1f)); StatCard("Current streak", "$streak days", Icons.Default.LocalFireDepartment, Modifier.weight(1f)); StatCard("Total XP", xp.toString(), Icons.Default.Star, Modifier.weight(1f)) }
         Text("Keep practising a little every day. Your progress is saved on this device.", color = Color.Gray)
     }
 }

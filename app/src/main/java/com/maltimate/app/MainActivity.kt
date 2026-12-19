@@ -12,9 +12,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,7 +31,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,16 +45,158 @@ import java.util.Locale
 private val Navy = Color(0xFF101B2D)
 private val Blue = Color(0xFF4778F5)
 private val Pale = Color(0xFFF3F6FC)
+
 private val lessons = listOf(
-    Lesson("Greetings", "Bonġu", "Good morning", "Use Bonġu when greeting someone during the day."),
-    Lesson("Polite words", "Grazzi", "Thank you", "A useful word in shops, at work and with friends."),
-    Lesson("How are you?", "Kif int?", "How are you?", "A friendly everyday question. You can answer: Jien tajjeb, grazzi."),
+    Lesson("Greetings", "Bonġu", "Good morning", "Use Bonġu when greeting someone during the day. In the evening say Bonswa (good evening)."),
+    Lesson("Polite words", "Grazzi", "Thank you", "A useful word in shops, at work and with friends. Grazzi ħafna means thank you very much."),
+    Lesson("How are you?", "Kif int?", "How are you?", "A friendly everyday question. You can answer: Jien tajjeb, grazzi (I'm fine, thanks)."),
     Lesson("Please", "Jekk jogħġbok", "Please", "Use this when making a polite request."),
-    Lesson("I don't understand", "Ma nifhimx", "I don't understand", "Say this when someone speaks too quickly."),
-    Lesson("Where?", "Fejn?", "Where?", "Use it to ask where a place or person is.")
+    Lesson("I don't understand", "Ma nifhimx", "I don't understand", "Say this when someone speaks too quickly. Add: Tista' titkellem bil-mod? (Can you speak slowly?)"),
+    Lesson("Where?", "Fejn?", "Where?", "Use it to ask where a place or person is: Fejn hu l-waqfa tal-karozza? (Where is the bus stop?)"),
+    Lesson("Ordering coffee", "Nixtieq kafè, jekk jogħġbok", "I'd like a coffee, please", "Nixtieq means 'I would like'. Swap kafè for tè (tea) or ilma (water)."),
+    Lesson("The bill", "Il-kont, jekk jogħġbok", "The bill, please", "Say this in a café or restaurant when you are ready to pay."),
+    Lesson("Bus ticket", "Biljett wieħed, jekk jogħġbok", "One ticket, please", "Wieħed is 'one'. For Valletta add: għall-Belt Valletta."),
+    Lesson("Does this bus go to…?", "Din il-karozza tmur il-Belt?", "Does this bus go to Valletta?", "Il-Belt is what locals call Valletta. Change the place name as needed."),
+    Lesson("At work: I need help", "Għandi bżonn l-għajnuna", "I need help", "Useful at work. Għandi bżonn means 'I need'."),
+    Lesson("At work: finished", "Lest", "Done / ready", "Say Lest! when a job is finished. Mhux lest għadu means 'not ready yet'."),
+    Lesson("Shopping: how much?", "Kemm jiswa?", "How much does it cost?", "Ask this in any shop or market. The answer will be a number in euros."),
+    Lesson("Shopping: too expensive", "Għali wisq", "Too expensive", "Say it with a smile. Irħas? means 'Cheaper?'"),
+    Lesson("Health: I feel sick", "Mhux qed inħossni tajjeb", "I'm not feeling well", "Useful at the doctor or pharmacy. Għandi uġigħ means 'I have pain'."),
+    Lesson("Health: pharmacy", "Fejn hi l-ispiżerija?", "Where is the pharmacy?", "Spiżerija is pharmacy. Tabib is doctor."),
+    Lesson("Numbers 1–5", "Wieħed, tnejn, tlieta, erbgħa, ħamsa", "One, two, three, four, five", "Count slowly: wee-hed, tneyn, tree-ta, er-ba, ham-sa."),
+    Lesson("Numbers 6–10", "Sittta, sebgħa, tmienja, disgħa, għaxra", "Six, seven, eight, nine, ten", "Sittta is also written sitta. Għaxra (ten) sounds like ash-ra."),
+    Lesson("Time: what time?", "X'ħin hu?", "What time is it?", "Answer example: Is-sagħtejn (two o'clock). Illum is today, għada is tomorrow."),
+    Lesson("Goodbye", "Saħħa!", "Goodbye!", "Saħħa literally means health. Ċaw (bye) is also very common and friendly.")
 )
+
 data class Lesson(val title: String, val maltese: String, val english: String, val tip: String)
 data class ChatLine(val text: String, val fromUser: Boolean)
+
+private val scenarios = listOf("Free chat", "Café", "Bus & transport", "Work", "Shopping", "Doctor", "Small talk")
+
+private fun scenarioOpening(mode: String): String = when (mode) {
+    "Café" -> "Bonġu! Merħba fil-kafetterija. ☕\n\nWelcome to the café — I'm Mina, your waitress today. X'tixtieq tixrob? What would you like to drink?\nTry: \"Nixtieq kafè, jekk jogħġbok\" (I'd like a coffee, please)."
+    "Bus & transport" -> "Bonġu! Jien is-sewwieq tal-karozza tal-linja. 🚌\n\nI'm the bus driver. Fejn trid tmur? Where do you want to go?\nTry: \"Biljett wieħed għall-Belt, jekk jogħġbok\" (One ticket to Valletta, please)."
+    "Work" -> "Bonġu! Jien il-kollega tiegħek illum. 🧹\n\nI'm your work colleague today. Let's practise work Maltese. Lest biex nibdew? Ready to start?\nTry: \"Iva, lest\" (Yes, ready) or \"Għandi bżonn l-għajnuna\" (I need help)."
+    "Shopping" -> "Bonġu! Merħba fil-ħanut. 🛍️\n\nWelcome to the shop — I'm Mina, the shopkeeper. Kif nista' ngħinek? How can I help you?\nTry asking: \"Kemm jiswa?\" (How much does it cost?)"
+    "Doctor" -> "Bonġu, jien it-tabiba Mina. 🩺\n\nI'm Dr Mina. Kif qed tħossok illum? How are you feeling today?\nTry: \"Mhux qed inħossni tajjeb\" (I'm not feeling well)."
+    "Small talk" -> "Bonġu! Kif int illum? 😊\n\nLet's just chat like neighbours. Kif int? How are you?\nTry: \"Jien tajjeb, grazzi. U int?\" (I'm fine, thanks. And you?)"
+    else -> "Bonġu! Jien Mina, it-tutora tiegħek tal-Malti. Kif nista' ngħinek illum?\n\nHello! I'm Mina, your Maltese tutor. How can I help you today?\nPick a scenario above, tap a starter, or just write or speak."
+}
+
+private val dictionary = mapOf(
+    "hello" to "Bonġu (bon-joo) — hello / good morning",
+    "good morning" to "Bonġu (bon-joo) — good morning",
+    "good evening" to "Bonswa (bon-swa) — good evening",
+    "thank you" to "Grazzi (grat-see) — thank you; Grazzi ħafna = thank you very much",
+    "please" to "Jekk jogħġbok (yekk yo-jbok) — please",
+    "yes" to "Iva (ee-va) — yes",
+    "no" to "Le (leh) — no",
+    "water" to "Ilma (il-ma) — water",
+    "coffee" to "Kafè (ka-feh) — coffee",
+    "tea" to "Tè (teh) — tea",
+    "bread" to "Ħobż (hobs) — bread",
+    "bus" to "Karozza tal-linja (ka-rotz-za tal-lin-ya) — bus",
+    "ticket" to "Biljett (bil-yett) — ticket",
+    "money" to "Flus (flooss) — money",
+    "work" to "Xogħol (sho-ghol) — work",
+    "help" to "Għajnuna (ayn-oo-na) — help; Għandi bżonn l-għajnuna = I need help",
+    "doctor" to "Tabib (ta-beeb) — doctor",
+    "pharmacy" to "Spiżerija (spee-ze-ree-ya) — pharmacy",
+    "today" to "Illum (il-loom) — today",
+    "tomorrow" to "Għada (aa-da) — tomorrow",
+    "friend" to "Ħabib (ha-beeb) — friend (male); ħabiba (female)",
+    "house" to "Dar (daar) — house / home",
+    "food" to "Ikel (ee-kel) — food",
+    "goodbye" to "Saħħa (sah-ha) — goodbye; Ċaw = bye (informal)",
+    "sorry" to "Skużani (skoo-za-nee) — sorry / excuse me",
+    "name" to "Isem (ee-sem) — name; Jien jisimni… = My name is…"
+)
+
+private fun correctionFor(lower: String): String {
+    val fixes = listOf(
+        "bongu" to "Bonġu", "bonġu" to null, "grazzi hafna" to "Grazzi ħafna",
+        "jekk joghgbok" to "Jekk jogħġbok", "kif int" to null, "sahha" to "Saħħa",
+        "caw" to "Ċaw", "ma nifhimx" to null, "kemm jiswa" to null
+    )
+    for ((wrong, right) in fixes) {
+        if (right != null && lower.contains(wrong)) {
+            return "Correction: we write \"$right\" — Maltese uses special letters like ġ, ħ and ċ. Tajjeb ħafna for trying!\n\n"
+        }
+    }
+    return ""
+}
+
+/** Built-in offline tutor used when no AI server is connected. */
+private fun offlineReply(message: String, mode: String, level: String): String {
+    val lower = message.lowercase().trim()
+    val beginner = level == "Beginner"
+    val prefix = correctionFor(lower)
+    fun teach(maltese: String, pron: String, english: String, question: String): String =
+        prefix + "$maltese\nPronunciation: $pron\nMeaning: $english" +
+            (if (beginner) "\n\n$question" else "\n\nIssa int: $question")
+
+    // "How do you say X (in Maltese)?"
+    val sayMatch = Regex("""(?:how do you say|how to say|what is|what's)\s+["']?(.+?)["']?(?:\s+in maltese)?\??$""").find(lower)
+    if (sayMatch != null) {
+        val word = sayMatch.groupValues[1].trim().removeSuffix(" in maltese").trim()
+        val hit = dictionary[word] ?: dictionary.entries.firstOrNull { word.contains(it.key) }?.value
+        if (hit != null) return prefix + "In Maltese: $hit.\n\nTry using it in a sentence — I'll check it for you. X'tixtieq tgħid? What would you like to say?"
+        return prefix + "Good question! I don't have \"$word\" in my offline word list yet, but here is a phrase you can always use:\n\n" +
+            teach("Kif tgħidha bil-Malti?", "keef tey-da bil-mal-tee", "How do you say it in Maltese?", "Ask me about coffee, bus, work, money or help.")
+    }
+
+    return prefix + when {
+        lower.contains("bonġu") || lower.contains("bongu") || lower == "hello" || lower.startsWith("hi") || lower.contains("good morning") ->
+            teach("Bonġu! Kif int?", "bon-joo! keef int", "Hello! How are you?", "Answer me: \"Jien tajjeb, grazzi\" — or tell me how you really feel.")
+        lower.contains("kif int") || lower.contains("how are you") ->
+            teach("Jien tajba, grazzi! U int, kif int?", "yeen tay-ba, grat-see! oo int, keef int", "I'm fine (female speaker), thanks! And you, how are you?", "Try answering in Maltese.")
+        lower.contains("tajjeb") || lower.contains("tajba") || lower.contains("i'm fine") || lower.contains("im fine") || lower.contains("i am fine") ->
+            teach("Tajjeb ħafna! X'għamilt illum?", "tay-yeb haf-na! sh'a-milt il-loom", "Very good! What did you do today?", "You can start with \"Illum…\" (Today…).")
+        lower.contains("grazzi") || lower.contains("thank") ->
+            teach("M'hemmx għalfejn!", "memsh al-feyn", "You're welcome!", "What shall we practise next — café, bus or work?")
+        lower.contains("coffee") || lower.contains("kafè") || lower.contains("kafe") || (mode == "Café" && (lower.contains("nixtieq") || lower.contains("order"))) ->
+            teach("Nixtieq kafè, jekk jogħġbok.", "nish-tee-eh ka-feh, yekk yo-jbok", "I'd like a coffee, please.", "In the café I ask: Bil-ħalib jew mingħajr? With milk or without?")
+        lower.contains("bil-ħalib") || lower.contains("with milk") || lower.contains("mingħajr") || lower.contains("without") ->
+            teach("Tajjeb. Xi ħaġa oħra?", "tay-yeb. shee ha-ja oh-ra", "Good. Anything else?", "You can say \"Le, grazzi\" (No, thanks) or ask for the bill: \"Il-kont, jekk jogħġbok\".")
+        lower.contains("kont") || lower.contains("bill") || lower.contains("pay") ->
+            teach("Il-kont huwa ħames ewro.", "il-kont oo-wa ha-mes ew-ro", "The bill is five euros.", "Ħamsa is five. Can you count to five in Maltese?")
+        lower.contains("bus") || lower.contains("karozza") || lower.contains("biljett") || lower.contains("ticket") ->
+            teach("Biljett wieħed għall-Belt, jekk jogħġbok.", "bil-yett wee-hed all-belt, yekk yo-jbok", "One ticket to Valletta, please.", "Fejn trid tmur int? Where do you want to go?")
+        lower.contains("fejn") || lower.contains("where") ->
+            teach("Fejn hu l-waqfa tal-karozza?", "feyn oo l-waq-fa tal-ka-rotz-za", "Where is the bus stop?", "Try asking me where the pharmacy is: \"Fejn hi l-ispiżerija?\"")
+        lower.contains("number") || lower.contains("count") || lower.contains("wieħed") ->
+            teach("Wieħed, tnejn, tlieta, erbgħa, ħamsa, sittta, sebgħa, tmienja, disgħa, għaxra.", "wee-hed, tneyn, tree-ta, er-ba, ham-sa, sit-ta, seb-a, tmee-nya, dis-a, ash-ra", "One to ten in Maltese.", "Which number is your bus? Say it in Maltese.")
+        lower.contains("my name") || lower.contains("jisimni") || lower.contains("introduce") ->
+            teach("Jien jisimni Pradip. Jien mill-Nepal u ngħix Malta.", "yeen yi-sim-nee Pradip. yeen mill-Nepal oo neesh Malta", "My name is Pradip. I'm from Nepal and I live in Malta.", "Try saying it about yourself — change the name and country if needed.")
+        lower.contains("work") || lower.contains("xogħol") || lower.contains("clean") || mode == "Work" && lower.contains("lest") ->
+            teach("Għandi bżonn l-għajnuna. / Lest!", "an-dee bzonn l-ayn-oo-na / lest", "I need help. / Done!", "At work, which do you say more: \"Lest\" or \"Mhux lest għadu\" (not ready yet)?")
+        lower.contains("kemm jiswa") || lower.contains("how much") || lower.contains("price") || lower.contains("shopping") || lower.contains("shop") ->
+            teach("Kemm jiswa dan?", "kemm yis-wa daan", "How much does this cost?", "If it's too much, say \"Għali wisq!\" (Too expensive!). Want to practise numbers for prices?")
+        lower.contains("għali") || lower.contains("expensive") ->
+            teach("Għali wisq! Irħas, jekk jogħġbok.", "aa-lee wisq! ir-has, yekk yo-jbok", "Too expensive! Cheaper, please.", "Good bargaining. What are you buying today?")
+        lower.contains("sick") || lower.contains("doctor") || lower.contains("tabib") || lower.contains("uġigħ") || lower.contains("pain") || lower.contains("mhux qed") ->
+            teach("Mhux qed inħossni tajjeb. Għandi uġigħ.", "moosh ed in-hoss-nee tay-yeb. an-dee oo-jeeh", "I'm not feeling well. I have pain.", "Fejn għandek l-uġigħ? Where is the pain — head (ras) or stomach (żaqq)?")
+        lower.contains("goodbye") || lower.contains("saħħa") || lower.contains("ċaw") || lower == "bye" ->
+            teach("Saħħa! Narawk għada.", "sah-ha! na-rawk aa-da", "Goodbye! See you tomorrow.", "Għada is tomorrow. Will you practise with me tomorrow?")
+        lower.contains("greetings") || lower.contains("teach me") || lower.contains("lesson") ->
+            teach("Bonġu (hello), Grazzi (thank you), Jekk jogħġbok (please), Saħħa (goodbye).", "bon-joo, grat-see, yekk yo-jbok, sah-ha", "Four words for every day in Malta.", "Which one will you use first today?")
+        lower.contains("ma nifhimx") || lower.contains("don't understand") || lower.contains("dont understand") || lower.contains("slowly") ->
+            teach("Ma nifhimx. Tista' titkellem bil-mod, jekk jogħġbok?", "ma ni-fimsh. tis-ta tit-kel-lem bil-mod, yekk yo-jbok", "I don't understand. Can you speak slowly, please?", "Tajjeb — that's a brave and useful sentence. Try it once out loud with the mic.")
+        else -> {
+            val scenarioHint = when (mode) {
+                "Café" -> "We're in the café — try ordering: \"Nixtieq kafè, jekk jogħġbok\"."
+                "Bus & transport" -> "We're on the bus — try: \"Biljett wieħed, jekk jogħġbok\"."
+                "Work" -> "We're at work — try: \"Għandi bżonn l-għajnuna\" or \"Lest!\"."
+                "Shopping" -> "We're shopping — try asking: \"Kemm jiswa?\""
+                "Doctor" -> "We're at the doctor — try: \"Mhux qed inħossni tajjeb\"."
+                "Small talk" -> "Let's chat — try: \"Kif int?\" or tell me about your day."
+                else -> "Try a starter chip, or ask \"How do you say water in Maltese?\""
+            }
+            teach("Nifhem! Ejja nitgħallmu frażi ġdida: \"Illum huwa jum sabiħ.\"", "ni-fem! ey-ya nit-al-moo fra-zee jdee-da: il-loom oo-wa yoom sa-beeh", "I understand! Let's learn a new phrase: \"Today is a beautiful day.\"", scenarioHint)
+        }
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { MaltiMateApp() } }
@@ -92,7 +236,7 @@ fun MaltiMateApp() {
     }
     if (showSettings) AlertDialog(onDismissRequest = { showSettings = false }, title = { Text("AI connection") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Enter your MaltiMate AI server URL. The AI key stays on the server, not in this app.", style = MaterialTheme.typography.bodySmall)
+            Text("Mina already works offline with her built-in tutor. To enable full AI chat, deploy the MaltiMate backend and enter its server URL here. The AI key stays on the server, not in this app. Leave blank to stay offline.", style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(value = endpoint, onValueChange = { endpoint = it }, label = { Text("Server URL") }, placeholder = { Text("https://your-server.example.com") }, singleLine = true)
         }
     }, confirmButton = { TextButton(onClick = { prefs.edit().putString("endpoint", endpoint.trim()).apply(); showSettings = false }) { Text("Save") } }, dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel") } })
@@ -113,7 +257,7 @@ fun MaltiMateApp() {
             StatCard("Day streak", streak.toString(), Icons.Default.LocalFireDepartment, Modifier.weight(1f))
         }
         Text("Continue learning", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Card(onClick = onChat, colors = CardDefaults.cardColors(containerColor = Color.White)) { Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(48.dp).background(Color(0xFFE9EEFF), CircleShape), contentAlignment = Alignment.Center) { Text("👩🏻‍🏫", style = MaterialTheme.typography.headlineSmall) }; Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text("Talk with Mina", fontWeight = FontWeight.Bold); Text("Practise everyday Maltese with your AI tutor", style = MaterialTheme.typography.bodySmall, color = Color.Gray) }; Icon(Icons.Default.ChevronRight, null) } }
+        Card(onClick = onChat, colors = CardDefaults.cardColors(containerColor = Color.White)) { Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(48.dp).background(Color(0xFFE9EEFF), CircleShape), contentAlignment = Alignment.Center) { Text("👩🏻‍🏫", style = MaterialTheme.typography.headlineSmall) }; Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text("Talk with Mina", fontWeight = FontWeight.Bold); Text("Roleplays, voice chat and corrections with your tutor", style = MaterialTheme.typography.bodySmall, color = Color.Gray) }; Icon(Icons.Default.ChevronRight, null) } }
     }
 }
 @Composable fun StatCard(label: String, value: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier) { Card(modifier, colors = CardDefaults.cardColors(containerColor = Color.White)) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Icon(icon, null, tint = Blue); Text(value, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold); Text(label, color = Color.Gray, style = MaterialTheme.typography.bodySmall) } } }
@@ -122,7 +266,7 @@ fun MaltiMateApp() {
     var selected by remember { mutableStateOf<Lesson?>(null) }
     Column(modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Daily lessons", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text("Short lessons for practical Maltese.", color = Color.Gray)
+        Text("${lessons.size} short lessons for practical Maltese.", color = Color.Gray)
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(lessons) { lesson -> Card(onClick = { selected = lesson }, colors = CardDefaults.cardColors(containerColor = Color.White)) { Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(lesson.title, fontWeight = FontWeight.Bold); Text(lesson.maltese, color = Blue, style = MaterialTheme.typography.titleMedium); Text(lesson.english, color = Color.Gray, style = MaterialTheme.typography.bodySmall) }; Icon(Icons.Default.ChevronRight, null) } } }
         }
@@ -130,54 +274,155 @@ fun MaltiMateApp() {
     selected?.let { l -> AlertDialog(onDismissRequest = { selected = null }, title = { Text(l.title) }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Text(l.maltese, color = Blue, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold); Text(l.english); Text(l.tip); OutlinedButton(onClick = { speak(l) }) { Icon(Icons.Default.VolumeUp, null); Text(" Hear Maltese") } } }, confirmButton = { TextButton(onClick = { complete(); selected = null }) { Text("Mark complete") } }) }
 }
 
+@Composable
+private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        color = if (selected) Blue else Color.White,
+        shape = RoundedCornerShape(50),
+        modifier = Modifier.clickable { onClick() }
+    ) {
+        Text(label, color = if (selected) Color.White else Navy, style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+    }
+}
+
 @Composable fun ChatScreen(endpoint: String, speak: (String) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("maltimate", 0) }
+    val scope = rememberCoroutineScope()
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    val messages = remember { mutableStateListOf(ChatLine("Bonġu! Jien Mina, it-tutora tiegħek tal-Malti. Kif nista' ngħinek illum?\n\nHello! I'm Mina, your Maltese tutor. How can I help you today?", false)) }
+    var mode by remember { mutableStateOf(prefs.getString("chat_mode", "Free chat") ?: "Free chat") }
+    var level by remember { mutableStateOf(prefs.getString("chat_level", "Beginner") ?: "Beginner") }
+    var autoSpeak by remember { mutableStateOf(prefs.getBoolean("auto_speak", false)) }
+    val messages = remember {
+        val restored = mutableStateListOf<ChatLine>()
+        try {
+            val arr = JSONArray(prefs.getString("chat_history", "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                restored.add(ChatLine(o.optString("text"), o.optBoolean("fromUser")))
+            }
+        } catch (e: Exception) { /* start fresh */ }
+        if (restored.isEmpty()) restored.add(ChatLine(scenarioOpening("Free chat"), false))
+        restored
+    }
+    val listState = rememberLazyListState()
+
+    fun saveHistory() {
+        val arr = JSONArray()
+        messages.takeLast(50).forEach { arr.put(JSONObject().put("text", it.text).put("fromUser", it.fromUser)) }
+        prefs.edit().putString("chat_history", arr.toString()).apply()
+    }
+    fun addLine(line: ChatLine, speakIt: Boolean = false) {
+        messages.add(line)
+        while (messages.size > 50) messages.removeAt(0)
+        saveHistory()
+        scope.launch { if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1) }
+        if (speakIt && autoSpeak) speak(line.text)
+    }
+    fun send(raw: String) {
+        val question = raw.trim()
+        if (question.isBlank() || busy) return
+        input = ""; error = ""
+        addLine(ChatLine(question, true))
+        if (endpoint.isBlank()) {
+            addLine(ChatLine(offlineReply(question, mode, level), false), speakIt = true)
+            return
+        }
+        busy = true
+        val history = JSONArray()
+        messages.takeLast(12).forEach { history.put(JSONObject().put("role", if (it.fromUser) "user" else "assistant").put("content", it.text)) }
+        val payload = JSONObject().put("message", question).put("history", history).put("mode", mode).put("level", level).toString()
+        scope.launch {
+            try {
+                val reply = withContext(Dispatchers.IO) {
+                    val request = Request.Builder().url(endpoint.trimEnd('/') + "/chat").post(payload.toRequestBody("application/json".toMediaType())).build()
+                    OkHttpClient().newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) throw java.io.IOException("Server error ${response.code}")
+                        JSONObject(response.body?.string() ?: "{}").optString("reply", "Sorry, I couldn't understand that.")
+                    }
+                }
+                addLine(ChatLine(reply, false), speakIt = true)
+            } catch (e: Exception) {
+                error = "Could not reach AI server — answering offline instead."
+                addLine(ChatLine(offlineReply(question, mode, level), false), speakIt = true)
+            } finally { busy = false }
+        }
+    }
+
     val recognizerAvailable = remember { SpeechRecognizer.isRecognitionAvailable(context) }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (!granted) error = "Microphone permission is needed for speaking practice." }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (!spoken.isNullOrBlank()) input = spoken
+        if (!spoken.isNullOrBlank()) {
+            if (autoSpeak) send(spoken) else input = spoken
+        }
     }
     Column(modifier.fillMaxSize().padding(14.dp)) {
-        Text("Mina · AI Maltese tutor", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text("Try: ‘How do I order a coffee in Maltese?’", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Mina · AI Maltese tutor", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(if (endpoint.isBlank()) "Offline tutor — connect a server in Settings for full AI chat" else "Connected to your AI server", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+            }
+            IconButton(onClick = {
+                messages.clear()
+                addLine(ChatLine(scenarioOpening(mode), false))
+            }) { Icon(Icons.Default.DeleteOutline, contentDescription = "Clear chat", tint = Blue) }
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(scenarios) { s ->
+                Chip(s, selected = mode == s) {
+                    if (mode != s) {
+                        mode = s
+                        prefs.edit().putString("chat_mode", s).apply()
+                        addLine(ChatLine(scenarioOpening(s), false), speakIt = true)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Beginner", "Intermediate").forEach { l ->
+                Chip(l, selected = level == l) {
+                    level = l
+                    prefs.edit().putString("chat_level", l).apply()
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Text("Auto-speak", style = MaterialTheme.typography.labelLarge)
+            Switch(checked = autoSpeak, onCheckedChange = {
+                autoSpeak = it
+                prefs.edit().putBoolean("auto_speak", it).apply()
+            })
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(listOf("How do I order a coffee?", "Teach me greetings", "Kif int?", "I need help at work", "How do you say water in Maltese?", "Count to ten")) { starter ->
+                Chip(starter, selected = false) { send(starter) }
+            }
+        }
         Spacer(Modifier.height(10.dp))
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(Modifier.weight(1f), state = listState, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(messages) { m -> Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.fromUser) Arrangement.End else Arrangement.Start) { Surface(color = if (m.fromUser) Blue else Color.White, shape = RoundedCornerShape(18.dp), modifier = Modifier.widthIn(max = 310.dp)) { Column(Modifier.padding(13.dp)) { Text(m.text, color = if (m.fromUser) Color.White else Navy); if (!m.fromUser) TextButton(onClick = { speak(m.text) }) { Icon(Icons.Default.VolumeUp, null); Text("Listen") } } } } }
         }
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedTextField(value = input, onValueChange = { input = it }, modifier = Modifier.weight(1f), placeholder = { Text("Write or speak...") }, maxLines = 3)
             IconButton(onClick = { if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) } else if (recognizerAvailable) { val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply { putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM); putExtra(RecognizerIntent.EXTRA_LANGUAGE, "mt-MT"); putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak in Maltese or English") }; launcher.launch(i) } else error = "Speech recognition is not available on this device." }) { Icon(Icons.Default.Mic, null, tint = Blue) }
-            IconButton(enabled = input.isNotBlank() && !busy, onClick = {
-                val question = input.trim(); input = ""; messages.add(ChatLine(question, true)); error = ""
-                if (endpoint.isBlank()) { messages.add(ChatLine("Connect your AI server in Settings to start real AI conversations. Voice input and playback are available now.", false)); return@IconButton }
-                busy = true
-                val history = JSONArray(); messages.takeLast(12).forEach { history.put(JSONObject().put("role", if (it.fromUser) "user" else "assistant").put("content", it.text)) }
-                val payload = JSONObject().put("message", question).put("history", history).toString()
-                kotlinx.coroutines.MainScope().launch {
-                    try {
-                        val reply = withContext(Dispatchers.IO) {
-                            val request = Request.Builder().url(endpoint.trimEnd('/') + "/chat").post(payload.toRequestBody("application/json".toMediaType())).build()
-                            OkHttpClient().newCall(request).execute().use { response -> if (!response.isSuccessful) throw java.io.IOException("Server error ${response.code}"); JSONObject(response.body?.string() ?: "{}").optString("reply", "Sorry, I couldn't understand that.") }
-                        }
-                        messages.add(ChatLine(reply, false))
-                    } catch (e: Exception) { error = "Could not reach AI server. Check your connection and server URL." } finally { busy = false }
-                }
-            }) { Icon(Icons.Default.Send, null, tint = Blue) }
+            IconButton(enabled = input.isNotBlank() && !busy, onClick = { send(input) }) { Icon(Icons.Default.Send, null, tint = Blue) }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     }
 }
 
 @Composable fun ProgressScreen(done: Int, streak: Int, modifier: Modifier = Modifier) {
+    val total = lessons.size
     Column(modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Your progress", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Card(colors = CardDefaults.cardColors(containerColor = Color.White)) { Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("Learning journey", fontWeight = FontWeight.Bold); Text("$done lessons completed", style = MaterialTheme.typography.headlineMedium, color = Blue, fontWeight = FontWeight.Bold); LinearProgressIndicator(progress = { (done.coerceAtMost(6) / 6f) }, modifier = Modifier.fillMaxWidth()); Text("${done.coerceAtMost(6)} of 6 starter lessons completed", color = Color.Gray) } }
+        Card(colors = CardDefaults.cardColors(containerColor = Color.White)) { Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("Learning journey", fontWeight = FontWeight.Bold); Text("$done lessons completed", style = MaterialTheme.typography.headlineMedium, color = Blue, fontWeight = FontWeight.Bold); LinearProgressIndicator(progress = { (done.coerceAtMost(total).toFloat() / total) }, modifier = Modifier.fillMaxWidth()); Text("${done.coerceAtMost(total)} of $total lessons completed", color = Color.Gray) } }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { StatCard("Lessons", done.toString(), Icons.Default.MenuBook, Modifier.weight(1f)); StatCard("Current streak", "$streak days", Icons.Default.LocalFireDepartment, Modifier.weight(1f)) }
         Text("Keep practising a little every day. Your progress is saved on this device.", color = Color.Gray)
     }

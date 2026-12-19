@@ -741,12 +741,15 @@ fun CallScreen(
     val currentStop by rememberUpdatedState(stopSpeaking)
     val currentOnEnd by rememberUpdatedState(onEnd)
 
+    // Assigned once startListening() is defined below; Kotlin local
+    // functions can't be forward-referenced from scheduleListen().
+    var startListeningRef: () -> Unit = {}
     fun scheduleListen(delayMs: Long = 350) {
         if (ended) return
         loopJob.value?.cancel()
         loopJob.value = scope.launch {
             delay(delayMs)
-            startListening()
+            startListeningRef()
         }
     }
 
@@ -847,6 +850,8 @@ fun CallScreen(
             handleError(SpeechRecognizer.ERROR_CLIENT)
         }
     }
+
+    startListeningRef = { startListening() }
 
     fun interrupt() {
         if (status != CallStatus.Speaking || ended) return

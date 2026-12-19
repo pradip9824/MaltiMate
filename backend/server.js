@@ -103,7 +103,8 @@ app.post('/chat', async (req, res) => {
     const data = await upstream.json().catch(() => ({}));
     if (!upstream.ok) {
       console.error('Upstream error', providerName, upstream.status, data?.error?.message || '');
-      return res.status(502).json({ error: 'AI provider request failed. Please try again.' });
+      const detail = String(data?.error?.message || '').slice(0, 300);
+      return res.status(502).json({ error: 'AI provider request failed. Please try again.', provider: providerName, status: upstream.status, detail });
     }
     res.json({ reply: data.choices?.[0]?.message?.content || 'Ejja nippruvaw mill-ġdid. Let us try that again.' });
   } catch (err) {

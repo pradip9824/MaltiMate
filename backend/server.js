@@ -44,8 +44,11 @@ function pickProvider() {
 const lastWorkingModel = new Map();
 
 function modelsToTryFor(providerName, provider) {
+  // Flash-Lite first: its free-tier daily quota (~500 requests/day) is
+  // far larger than Flash's (~20/day), and quotas are per model, so
+  // falling through this list also routes around an exhausted model.
   const configured = providerName === 'gemini' && !process.env.GEMINI_MODEL
-    ? ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']
+    ? ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash']
     : [provider.model()];
   const remembered = lastWorkingModel.get(providerName);
   if (!remembered) return configured;
@@ -206,13 +209,11 @@ app.post('/chat', async (req, res) => {
         break;
       }
       failure = result;
-      // Only 404 (model gone for this key) moves to the next model.
-      // On 429 quota, fail fast so the app can answer offline instead
-      // of crawling through slow fallback attempts.
-      if (result.status !== 404) break;
-      // This model is gone for this key; forget it if it was the cached one.
+      // 404 (model gone for this key) and 429 (this model's free quota
+      // exhausted; quotas are per model) both move to the next model.
+      if (result.status !== 404 && result.status !== 429) break;
       if (lastWorkingModel.get(providerName) === model) lastWorkingModel.delete(providerName);
-      console.error('Model not available, trying next', providerName, model, result.status);
+      console.error('Model unavailable, trying next', providerName, model, result.status);
     }
     if (!replyText) {
       const data = failure?.data || {};

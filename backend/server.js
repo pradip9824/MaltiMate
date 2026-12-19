@@ -88,6 +88,43 @@ function splitSpeak(raw) {
   return { reply: text, speak: stripMarkdown(text).slice(0, 1000) };
 }
 
+
+// Gemini via its native API so we can turn thinking off: Flash is a
+// thinking model and was spending ~a minute reasoning before short
+// tutor replies through the OpenAI-compatible endpoint. Returns
+// {ok, status, text, data}. Tries thinkingBudget:0 first, then plain.
+async function geminiChat(apiKey, model, system, history, message) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  const contents = [
+    ...history.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+    { role: 'user', parts: [{ text: message }] }
+  ];
+  const base = {
+    systemInstruction: { parts: [{ text: system }] },
+    contents
+  };
+  const configs = [
+    { temperature: 0.5, maxOutputTokens: 700, thinkingConfig: { thinkingBudget: 0 } },
+    { temperature: 0.5, maxOutputTokens: 700 }
+  ];
+  let last = { ok: false, status: 0, text: '', data: {} };
+  for (const generationConfig of configs) {
+    const upstream = await fetch(url, {
+      method: 'POST',
+      headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...base, generationConfig })
+    });
+    const data = await upstream.json().catch(() => ({}));
+    const text = (data.candidates?.[0]?.content?.parts || [])
+      .map(part => part.text || '').join('').trim();
+    last = { ok: upstream.ok && Boolean(text), status: upstream.status, text, data };
+    if (last.ok || upstream.status !== 400) return last;
+    console.error('Gemini config rejected, retrying plain', model, upstream.status,
+      String(data?.error?.message || '').slice(0, 200));
+  }
+  return last;
+}
+
 app.get('/health', (_req, res) => {
   const provider = pickProvider();
   res.json({ ok: true, service: 'MaltiMate AI', version: '1.3.0', provider: provider || 'none', model: provider ? (lastWorkingModel.get(provider) || null) : null });
@@ -121,7 +158,7 @@ app.post('/chat', async (req, res) => {
 
     const system = [
       'You are Mina, a friendly, patient Maltese-language tutor inside MaltiMate, in the style of a TalkPal conversation partner.',
-      'Teach modern everyday Maltese as used in Malta. Keep replies concise and practical (usually under 120 words).',
+      'Teach modern everyday Maltese as used in Malta. Keep replies concise and practical (usually under 80 words).',
       scenarioLine,
       levelLine,
       'When the learner makes a mistake in Maltese, add a short line starting with "Correction:" showing the corrected phrase and a one-line explanation, then continue the conversation.',
@@ -132,43 +169,55 @@ app.post('/chat', async (req, res) => {
     ].join(' ');
 
     const modelsToTry = modelsToTryFor(providerName, provider);
-    let upstream;
-    let data = {};
     let usedModel = modelsToTry[0];
+    let replyText = '';
+    let failure = null;
     for (const model of modelsToTry) {
       usedModel = model;
-      upstream = await fetch(provider.url, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model,
-          temperature: 0.5,
-          // Gemini Flash is a thinking model; without this it can
-          // spend a minute reasoning before a short tutor reply.
-          ...(providerName === 'gemini' ? { reasoning_effort: 'low', max_tokens: 700 } : {}),
-          messages: [
-            { role: 'system', content: system },
-            ...history,
-            { role: 'user', content: message }
-          ]
-        })
-      });
-      data = await upstream.json().catch(() => ({}));
-      if (upstream.ok) {
+      let result;
+      if (providerName === 'gemini') {
+        result = await geminiChat(apiKey, model, system, history, message);
+      } else {
+        const upstream = await fetch(provider.url, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            temperature: 0.5,
+            messages: [
+              { role: 'system', content: system },
+              ...history,
+              { role: 'user', content: message }
+            ]
+          })
+        });
+        const data = await upstream.json().catch(() => ({}));
+        result = {
+          ok: upstream.ok,
+          status: upstream.status,
+          text: data.choices?.[0]?.message?.content || '',
+          data
+        };
+      }
+      if (result.ok && result.text) {
         lastWorkingModel.set(providerName, model);
+        replyText = result.text;
+        failure = null;
         break;
       }
-      if (upstream.status !== 404) break;
+      failure = result;
+      if (result.status !== 404) break;
       // This model is gone for this key; forget it if it was the cached one.
       if (lastWorkingModel.get(providerName) === model) lastWorkingModel.delete(providerName);
-      console.error('Model not available, trying next', providerName, model, upstream.status);
+      console.error('Model not available, trying next', providerName, model, result.status);
     }
-    if (!upstream.ok) {
-      console.error('Upstream error', providerName, usedModel, upstream.status, JSON.stringify(data).slice(0, 500));
+    if (!replyText) {
+      const data = failure?.data || {};
+      console.error('Upstream error', providerName, usedModel, failure?.status, JSON.stringify(data).slice(0, 500));
       const detail = String(data?.error?.message || data?.error?.status || '').slice(0, 300);
-      return res.status(502).json({ error: 'AI provider request failed. Please try again.', provider: providerName, model: usedModel, status: upstream.status, detail });
+      return res.status(502).json({ error: 'AI provider request failed. Please try again.', provider: providerName, model: usedModel, status: failure?.status || 0, detail });
     }
-    const { reply, speak } = splitSpeak(data.choices?.[0]?.message?.content || 'Ejja nippruvaw mill-ġdid. Let us try that again.');
+    const { reply, speak } = splitSpeak(replyText || 'Ejja nippruvaw mill-ġdid. Let us try that again.');
     res.json({ reply, speak });
   } catch (err) {
     console.error(err);

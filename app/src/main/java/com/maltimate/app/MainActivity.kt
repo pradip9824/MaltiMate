@@ -41,6 +41,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 private val Navy = Color(0xFF101B2D)
 private val Blue = Color(0xFF4778F5)
@@ -309,6 +310,18 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         restored
     }
     val listState = rememberLazyListState()
+    // Wake the (free, sleepy) AI server as soon as the chat opens,
+    // so it is ready by the time the learner sends a message.
+    LaunchedEffect(endpoint) {
+        if (endpoint.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                try {
+                    val client = OkHttpClient.Builder().connectTimeout(30, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS).build()
+                    client.newCall(Request.Builder().url(endpoint.trimEnd('/') + "/health").build()).execute().close()
+                } catch (e: Exception) { /* offline fallback will handle it */ }
+            }
+        }
+    }
 
     fun saveHistory() {
         val arr = JSONArray()
@@ -338,11 +351,29 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         scope.launch {
             try {
                 val reply = withContext(Dispatchers.IO) {
-                    val request = Request.Builder().url(endpoint.trimEnd('/') + "/chat").post(payload.toRequestBody("application/json".toMediaType())).build()
-                    OkHttpClient().newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) throw java.io.IOException("Server error ${response.code}")
-                        JSONObject(response.body?.string() ?: "{}").optString("reply", "Sorry, I couldn't understand that.")
+                    // Free hosting sleeps when idle and can take ~50s to wake,
+                    // so allow generous timeouts and retry once.
+                    val client = OkHttpClient.Builder()
+                        .connectTimeout(30, TimeUnit.SECONDS)
+                        .readTimeout(120, TimeUnit.SECONDS)
+                        .writeTimeout(30, TimeUnit.SECONDS)
+                        .build()
+                    var lastError: Exception? = null
+                    var result: String? = null
+                    for (attempt in 1..2) {
+                        try {
+                            val request = Request.Builder().url(endpoint.trimEnd('/') + "/chat").post(payload.toRequestBody("application/json".toMediaType())).build()
+                            result = client.newCall(request).execute().use { response ->
+                                if (!response.isSuccessful) throw java.io.IOException("Server error ${response.code}")
+                                JSONObject(response.body?.string() ?: "{}").optString("reply", "Sorry, I couldn't understand that.")
+                            }
+                            break
+                        } catch (e: Exception) {
+                            lastError = e
+                            if (attempt == 1) Thread.sleep(3000)
+                        }
                     }
+                    result ?: throw (lastError ?: java.io.IOException("No reply from server"))
                 }
                 addLine(ChatLine(reply, false), speakIt = true)
             } catch (e: Exception) {
@@ -414,7 +445,10 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
             IconButton(onClick = { if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) } else if (recognizerAvailable) { val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply { putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM); putExtra(RecognizerIntent.EXTRA_LANGUAGE, "mt-MT"); putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak in Maltese or English") }; launcher.launch(i) } else error = "Speech recognition is not available on this device." }) { Icon(Icons.Default.Mic, null, tint = Blue) }
             IconButton(enabled = input.isNotBlank() && !busy, onClick = { send(input) }) { Icon(Icons.Default.Send, null, tint = Blue) }
         }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (busy) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text("Mina is thinking… the first reply after a break can take up to a minute while her server wakes up.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 

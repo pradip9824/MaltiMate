@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -514,6 +515,10 @@ fun MaltiMateApp() {
     // twice or restarts listening after the user interrupted Mina.
     val speakGeneration = remember { mutableIntStateOf(0) }
     val speakDone = remember { mutableStateOf<(() -> Unit)?>(null) }
+    // Play/stop toggle: tapping Listen (or a speaker button) again
+    // while the same speech is playing stops it immediately.
+    var speakingActive by remember { mutableStateOf(false) }
+    var lastSpeakKey by remember { mutableStateOf("") }
     DisposableEffect(Unit) {
         val engine = TextToSpeech(context) { status -> if (status == TextToSpeech.SUCCESS) tts.value?.language = Locale("mt", "MT") }
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -543,6 +548,7 @@ fun MaltiMateApp() {
         }
     }
     fun stopSpeaking() {
+        speakingActive = false
         speakGeneration.intValue++
         speakDone.value = null
         speakJob.value?.cancel(); speakJob.value = null
@@ -570,11 +576,22 @@ fun MaltiMateApp() {
                 segments.add(SpeakSegment(lang, text))
             }
         }
+        // Same speech requested again while playing = stop toggle.
+        val speakKey = segments.joinToString("|") { it.lang + ":" + it.text }
+        if (speakingActive && speakKey.isNotBlank() && speakKey == lastSpeakKey) {
+            stopSpeaking()
+            return
+        }
         stopSpeaking()
         val generation = speakGeneration.intValue
         if (segments.isEmpty()) { onDone(); return }
+        lastSpeakKey = speakKey
+        speakingActive = true
         fun finish() {
-            if (speakGeneration.intValue == generation) onDone()
+            if (speakGeneration.intValue == generation) {
+                speakingActive = false
+                onDone()
+            }
         }
         suspend fun deviceVoice(segment: SpeakSegment, index: Int) {
             if (speakGeneration.intValue != generation) return
@@ -856,6 +873,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     var pendingMic by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf(false) }
     var transcribing by remember { mutableStateOf(false) }
+    var playingIndex by remember { mutableStateOf<Int?>(null) }
     var recordElapsed by remember { mutableIntStateOf(0) }
     val voiceRecorder = remember { VoiceRecorder(context) }
     val recordJob = remember { mutableStateOf<Job?>(null) }
@@ -908,7 +926,11 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         while (messages.size > 50) messages.removeAt(0)
         saveHistory()
         scope.launch { if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1) }
-        if (speakIt && autoSpeak) speak(speakSegmentsFor(line)) {}
+        if (speakIt && autoSpeak) {
+            val idx = messages.size - 1
+            playingIndex = idx
+            speak(speakSegmentsFor(line)) { if (playingIndex == idx) playingIndex = null }
+        }
     }
     // Shared by typed chat and the voice call: given the learner's
     // message (already added to history), get Mina's reply line.
@@ -1194,7 +1216,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         }
         Spacer(Modifier.height(10.dp))
         LazyColumn(Modifier.weight(1f), state = listState, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(messages) { m -> Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.fromUser) Arrangement.End else Arrangement.Start) { Surface(color = if (m.fromUser) Blue else Color.White, shape = RoundedCornerShape(18.dp), modifier = Modifier.widthIn(max = 310.dp)) { Column(Modifier.padding(13.dp)) { Text(renderMarkdown(m.text), color = if (m.fromUser) Color.White else Navy); if (!m.fromUser) TextButton(onClick = { speak(speakSegmentsFor(m)) {} }) { Icon(Icons.Default.VolumeUp, null); Text("Listen") } } } } }
+            itemsIndexed(messages) { idx, m -> Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.fromUser) Arrangement.End else Arrangement.Start) { Surface(color = if (m.fromUser) Blue else Color.White, shape = RoundedCornerShape(18.dp), modifier = Modifier.widthIn(max = 310.dp)) { Column(Modifier.padding(13.dp)) { Text(renderMarkdown(m.text), color = if (m.fromUser) Color.White else Navy); if (!m.fromUser) { val isPlaying = playingIndex == idx; TextButton(onClick = { if (isPlaying) { stopSpeaking(); playingIndex = null } else { playingIndex = idx; speak(speakSegmentsFor(m)) { if (playingIndex == idx) playingIndex = null } } }) { Icon(if (isPlaying) Icons.Default.Stop else Icons.Default.VolumeUp, null); Text(if (isPlaying) "Stop" else "Listen") } } } } } }
         }
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         if (recording) {

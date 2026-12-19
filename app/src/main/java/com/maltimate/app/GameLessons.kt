@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -41,7 +42,7 @@ import kotlin.random.Random
 
 // ---------- Content ----------
 
-data class Vocab(val maltese: String, val pronunciation: String, val english: String)
+data class Vocab(val maltese: String, val pronunciation: String, val english: String, val emoji: String = "")
 
 data class GameUnit(
     val id: String,
@@ -78,7 +79,13 @@ private val gameUnits = listOf(
         Vocab("Mingħajr zokkor", "min-ayr zok-kor", "Without sugar"),
         Vocab("Xi ħaġa oħra?", "shee ha-ja oh-ra", "Anything else?"),
         Vocab("Tajjeb ħafna", "tay-yeb haf-na", "Very good"),
-        Vocab("Kemm jiswa?", "kemm yis-wa", "How much does it cost?")
+        Vocab("Kemm jiswa?", "kemm yis-wa", "How much does it cost?"),
+        Vocab("Kafè", "ka-feh", "Coffee", "☕"),
+        Vocab("Ħalib", "ha-leeb", "Milk", "🥛"),
+        Vocab("Ġobon", "jo-bon", "Cheese", "🧀"),
+        Vocab("Meraq", "me-raq", "Juice", "🧃"),
+        Vocab("Bajda", "bay-da", "Egg", "🥚"),
+        Vocab("Tuffieħa", "toof-fee-ha", "Apple", "🍎")
     )),
     GameUnit("numbers", "Numbers", "Count from one to ten", Color(0xFF1CB0F6), "🔢", listOf(
         Vocab("Wieħed", "wee-hed", "One"),
@@ -241,6 +248,166 @@ private val gameUnits = listOf(
     ))
 )
 
+
+// Emoji pictures for the "Select the correct image" exercise, keyed by
+// the Maltese text. Items with no sensible picture simply have no
+// entry and are not used for that exercise type.
+private val vocabEmoji: Map<String, String> = mapOf(
+    // Greetings
+    "Bonġu" to "🌅", "Bonswa" to "🌆", "Kif int?" to "👋",
+    "Jien tajjeb, grazzi" to "👍", "Grazzi" to "🙏", "Grazzi ħafna" to "💐",
+    "Jekk jogħġbok" to "🥺", "Skużani" to "🙇", "Saħħa" to "👋",
+    "Iva" to "✅", "Le" to "❌",
+    // Café & Food
+    "Nixtieq kafè, jekk jogħġbok" to "☕", "Ilma" to "💧", "Tè" to "🍵",
+    "Ħobż" to "🍞", "Il-kont, jekk jogħġbok" to "🧾", "Bil-ħalib" to "🥛",
+    "Mingħajr zokkor" to "🍬", "Xi ħaġa oħra?" to "❓", "Tajjeb ħafna" to "😋",
+    "Kemm jiswa?" to "💰",
+    // Numbers
+    "Wieħed" to "1️⃣", "Tnejn" to "2️⃣", "Tlieta" to "3️⃣", "Erbgħa" to "4️⃣",
+    "Ħamsa" to "5️⃣", "Sitta" to "6️⃣", "Sebgħa" to "7️⃣", "Tmienja" to "8️⃣",
+    "Disgħa" to "9️⃣", "Għaxra" to "🔟",
+    // Bus & Transport
+    "Biljett wieħed, jekk jogħġbok" to "🎫",
+    "Fejn hi l-waqfa tal-karozza?" to "🚏",
+    "Din il-karozza tmur il-Belt?" to "🚌", "Waqqaf hawn, jekk jogħġbok" to "🛑",
+    "Għall-Belt Valletta" to "🏛️", "Ix-xellug" to "⬅️", "Il-lemin" to "➡️",
+    "Qrib" to "📍", "Bogħod" to "🗺️", "Fejn trid tmur?" to "🧭",
+    // Work
+    "Xogħol" to "💼", "Lest" to "✅", "Mhux lest għadu" to "⏳",
+    "Għandi bżonn l-għajnuna" to "🆘", "Il-kamra" to "🚪", "Il-kċina" to "🍳",
+    "It-tojlit" to "🚻", "Illum" to "📅", "Għada" to "🌅",
+    "Naddaf, jekk jogħġbok" to "🧹",
+    // Shopping
+    "Kemm jiswa dan?" to "💰", "Għali wisq" to "💸", "Irħas, jekk jogħġbok" to "🏷️",
+    "Nixtieq nixtri dan" to "🛒", "Il-ħanut" to "🏪", "Flus" to "💵",
+    "Borża" to "🛍️", "Ftit" to "🤏", "Ħafna" to "📦", "Karta" to "💳",
+    // Family & People
+    "Il-familja" to "👨‍👩‍👧", "L-omm" to "👩", "Il-missier" to "👨",
+    "Il-ħu" to "👦", "L-oħt" to "👧", "L-iben" to "🧒", "Il-bint" to "👶",
+    "Ħabib" to "🤝", "Ħabiba" to "💛", "Ir-raġel" to "🧔", "Il-mara" to "👩‍🦰",
+    "It-tifel" to "⚽", "It-tifla" to "🎀", "Din hi l-familja tiegħi" to "🏠",
+    // Time & Days
+    "Ilbieraħ" to "🌇", "Issa" to "⏰", "Filgħodu" to "🌄",
+    "Filgħaxija" to "🌆", "Billejl" to "🌙", "X'ħin hu?" to "🕐",
+    "Siegħa" to "⏳",
+    // Weather
+    "It-temp" to "🌤️", "Ix-xemx" to "☀️", "Ix-xita" to "🌧️", "Ir-riħ" to "🌬️",
+    "Is-sħana" to "🥵", "Il-kesħa" to "🥶", "Is-sħab" to "☁️", "Il-baħar" to "🌊",
+    "Is-sajf" to "🏖️", "Ix-xitwa" to "❄️", "Illum it-temp sabiħ" to "😎",
+    "Qed tagħmel ix-xita" to "☔", "Hemm ix-xemx" to "🌞",
+    // Directions & Places
+    "Fejn?" to "❓", "Hawn" to "📍", "Hemm" to "👉", "Dritt" to "⬆️",
+    "It-triq" to "🛣️", "Il-pjazza" to "⛲", "Il-knisja" to "⛪",
+    "L-ispiżerija" to "💊", "L-isptar" to "🏥", "L-ajruport" to "✈️",
+    "Fejn hi l-ispiżerija?" to "🏥",
+    // Doctor & Health
+    "It-tabib" to "🩺", "Uġigħ" to "🤕", "Ir-ras" to "🗣️", "L-istonku" to "🤢",
+    "Id-deni" to "🌡️", "Il-mediċina" to "💊", "Inħossni marid" to "🤒",
+    "Għandi bżonn tabib" to "🚑", "Għandi uġigħ ta' ras" to "🤯",
+    "L-emerġenza" to "🚨", "Aħjar" to "💪", "Fejn hu l-isptar?" to "🏥",
+    // Feelings & Daily Life
+    "Ferħan" to "😀", "Kuntent" to "😌", "Għajjien" to "🥱", "Bil-ġuħ" to "🍽️",
+    "Bil-għatx" to "🥤", "Imdejjaq" to "😢", "Inqum kmieni" to "⏰",
+    "Norqod" to "😴", "Naħdem" to "💼", "Nistrieħ" to "🛋️", "Niekol" to "🍴",
+    "Nixrob" to "🥛", "Kif tħossok?" to "💭",
+    // Normal Day
+    "Bonġu, kif raqadt?" to "🌅", "Inqum fis-sitta" to "⏰", "Nixrob kafè" to "☕",
+    "Sejjer għax-xogħol" to "💼", "X'għamilt illum?" to "📅", "Kilt?" to "🍽️",
+    "Għajjien ħafna" to "🥱", "Sejjer id-dar" to "🏠", "Nara t-televiżjoni" to "📺",
+    "Il-lejl it-tajjeb" to "🌙", "Narak għada" to "👋",
+    "Kif kien il-jum tiegħek?" to "☀️", "Kollox sew" to "👍", "Ma tantx" to "🤷"
+)
+
+/** Emoji picture for this item, or "" if it has no sensible picture. */
+private val Vocab.picture: String get() = emoji.ifBlank { vocabEmoji[maltese] ?: "" }
+
+// Short sentence pairs for the "Translate this sentence" exercise,
+// keyed by unit id. Fenku says one side in a speech bubble and the
+// learner builds the other side from word chips.
+data class SentencePair(val maltese: String, val english: String)
+
+private val unitSentences: Map<String, List<SentencePair>> = mapOf(
+    "greetings" to listOf(
+        SentencePair("Bonġu, kif int?", "Good morning, how are you?"),
+        SentencePair("Jien tajjeb, grazzi", "I am fine, thanks"),
+        SentencePair("Grazzi ħafna, ħabib", "Thank you very much, friend"),
+        SentencePair("Saħħa, narak għada", "Goodbye, see you tomorrow")
+    ),
+    "cafe" to listOf(
+        SentencePair("Nixtieq aktar kafè!", "I want more coffee!"),
+        SentencePair("Il-kafè huwa sħun", "The coffee is hot"),
+        SentencePair("Nixtieq ilma, jekk jogħġbok", "I would like water, please"),
+        SentencePair("Il-ħalib huwa frisk", "The milk is fresh")
+    ),
+    "numbers" to listOf(
+        SentencePair("Wieħed u tnejn jagħmlu tlieta", "One and two make three"),
+        SentencePair("Għandi ħames tuffiħiet", "I have five apples"),
+        SentencePair("Is-sitta hija numru", "Six is a number"),
+        SentencePair("Għaxra hija l-aħħar numru", "Ten is the last number")
+    ),
+    "bus" to listOf(
+        SentencePair("Fejn hi l-karozza tal-linja?", "Where is the bus?"),
+        SentencePair("Din il-karozza tmur il-Belt?", "Does this bus go to Valletta?"),
+        SentencePair("Nixtieq biljett wieħed", "I would like one ticket"),
+        SentencePair("Waqqaf hawn, jekk jogħġbok", "Stop here, please")
+    ),
+    "work" to listOf(
+        SentencePair("Il-kamra hija nadifa", "The room is clean"),
+        SentencePair("Għandi bżonn l-għajnuna", "I need help"),
+        SentencePair("Ix-xogħol lest", "The work is done"),
+        SentencePair("Naddaf il-kċina, jekk jogħġbok", "Clean the kitchen, please")
+    ),
+    "shopping" to listOf(
+        SentencePair("Kemm jiswa dan?", "How much does this cost?"),
+        SentencePair("Dan għali wisq", "This is too expensive"),
+        SentencePair("Nixtieq nixtri borża", "I would like to buy a bag"),
+        SentencePair("Għandi ftit flus", "I have a little money")
+    ),
+    "family" to listOf(
+        SentencePair("Din hi l-familja tiegħi", "This is my family"),
+        SentencePair("L-omm tiegħi hija tajba", "My mother is kind"),
+        SentencePair("Il-ħu tiegħi huwa twil", "My brother is tall"),
+        SentencePair("It-tifla hija ferħana", "The girl is happy")
+    ),
+    "time" to listOf(
+        SentencePair("Illum it-Tnejn", "Today is Monday"),
+        SentencePair("Għada s-Sibt", "Tomorrow is Saturday"),
+        SentencePair("X'ħin hu issa?", "What time is it now?"),
+        SentencePair("Filgħodu nixrob kafè", "In the morning I drink coffee")
+    ),
+    "weather" to listOf(
+        SentencePair("Illum it-temp sabiħ", "Today the weather is nice"),
+        SentencePair("Qed tagħmel ix-xita", "It is raining"),
+        SentencePair("Ix-xemx hija sħuna", "The sun is hot"),
+        SentencePair("Il-baħar huwa kbir", "The sea is big")
+    ),
+    "directions" to listOf(
+        SentencePair("Fejn hi l-ispiżerija?", "Where is the pharmacy?"),
+        SentencePair("Il-knisja hija qrib", "The church is near"),
+        SentencePair("Mur dritt, imbagħad ix-xellug", "Go straight, then left"),
+        SentencePair("L-isptar huwa bogħod", "The hospital is far")
+    ),
+    "doctor" to listOf(
+        SentencePair("Għandi bżonn tabib", "I need a doctor"),
+        SentencePair("Inħossni marid illum", "I feel sick today"),
+        SentencePair("Għandi uġigħ ta' ras", "I have a headache"),
+        SentencePair("Il-mediċina hija hawn", "The medicine is here")
+    ),
+    "feelings" to listOf(
+        SentencePair("Jien ferħan illum", "I am happy today"),
+        SentencePair("Jien għajjien ħafna", "I am very tired"),
+        SentencePair("Jien bil-ġuħ", "I am hungry"),
+        SentencePair("Inqum kmieni kuljum", "I wake up early every day")
+    ),
+    "normalday" to listOf(
+        SentencePair("Inqum fis-sitta", "I wake up at six"),
+        SentencePair("Sejjer għax-xogħol issa", "I am going to work now"),
+        SentencePair("Kif kien il-jum tiegħek?", "How was your day?"),
+        SentencePair("Narak għada, ħabib", "See you tomorrow, friend")
+    )
+)
+
 private val gameLessons: List<GameLesson> = gameUnits.flatMap { unit ->
     (0..2).map { i ->
         GameLesson(
@@ -264,7 +431,7 @@ private fun itemsFor(lesson: GameLesson): List<Vocab> {
 
 // ---------- Exercises ----------
 
-private enum class ExerciseType { Meaning, Reverse, Listening, Match, Build, Speaking }
+private enum class ExerciseType { Meaning, Reverse, Listening, Match, Build, Speaking, Picture, Translate }
 
 private data class Exercise(
     val uid: String,
@@ -272,6 +439,10 @@ private data class Exercise(
     val item: Vocab,
     val options: List<String> = emptyList(),
     val matchItems: List<Vocab> = emptyList(),
+    val pictureOptions: List<Vocab> = emptyList(),
+    val sentence: SentencePair? = null,
+    val translateToEnglish: Boolean = true,
+    val chips: List<String> = emptyList(),
     val requeued: Boolean = false
 )
 
@@ -289,16 +460,56 @@ private fun generateExercises(lesson: GameLesson, includeSpeaking: Boolean, seed
     val multiWord = pool.filter { it.maltese.trim().trimEnd('?', '!').split(" ").size >= 3 }
     val buildItem = multiWord.randomOrNull(random) ?: itemAt(4)
 
+    // Picture exercise: an item with an emoji picture, plus three
+    // picture cards with different pictures and labels.
+    val picturePool = pool.filter { it.picture.isNotBlank() }
+        .ifEmpty { all.filter { it.picture.isNotBlank() } }
+    val pictureItem = picturePool.randomOrNull(random) ?: itemAt(0)
+    val pictureDistractors = (all + gameUnits.flatMap { it.items })
+        .filter {
+            it.picture.isNotBlank() && it.picture != pictureItem.picture &&
+                !it.english.equals(pictureItem.english, ignoreCase = true)
+        }
+        .distinctBy { it.picture }
+        .shuffled(random).take(3)
+    val pictureOptions = (pictureDistractors + pictureItem).shuffled(random)
+
+    // Translate exercise: Fenku says a short sentence, the learner
+    // builds the translation from word chips (+ 2 distractor words).
+    val sentences = unitSentences[lesson.unit.id].orEmpty()
+    val sentence = sentences.randomOrNull(random)
+    val toEnglish = random.nextBoolean()
+    val targetWords = sentence?.let {
+        (if (toEnglish) it.english else it.maltese).split(" ").filter { w -> w.isNotBlank() }
+    }.orEmpty()
+    val chipDistractors = sentences
+        .filter { it != sentence }
+        .flatMap { (if (toEnglish) it.english else it.maltese).split(" ") }
+        .map { it.trim(',', '.', '?', '!') }
+        .filter { w ->
+            w.length > 2 && targetWords.none { t ->
+                t.trim(',', '.', '?', '!').equals(w, ignoreCase = true)
+            }
+        }
+        .distinct().shuffled(random).take(2)
+    val chips = (targetWords + chipDistractors).shuffled(random)
+
+    // ~10 exercises, always including one picture and one translate
+    // (where the unit has the content for them).
     val types = mutableListOf(
         ExerciseType.Meaning, ExerciseType.Reverse, ExerciseType.Listening,
         ExerciseType.Match, ExerciseType.Build,
         if (includeSpeaking) ExerciseType.Speaking else ExerciseType.Meaning,
+        ExerciseType.Picture,
+        if (sentence != null) ExerciseType.Translate else ExerciseType.Reverse,
         ExerciseType.Reverse, ExerciseType.Listening
     ).shuffled(random)
 
     return types.mapIndexed { i, type ->
         val item = when (type) {
             ExerciseType.Build -> buildItem
+            ExerciseType.Picture -> pictureItem
+            ExerciseType.Translate -> sentence?.let { Vocab(it.maltese, "", it.english) } ?: itemAt(i)
             else -> itemAt(i)
         }
         Exercise(
@@ -310,7 +521,11 @@ private fun generateExercises(lesson: GameLesson, includeSpeaking: Boolean, seed
                 ExerciseType.Reverse -> options(item) { it.maltese }
                 else -> emptyList()
             },
-            matchItems = if (type == ExerciseType.Match) pool.shuffled(random).take(4) else emptyList()
+            matchItems = if (type == ExerciseType.Match) pool.shuffled(random).take(4) else emptyList(),
+            pictureOptions = if (type == ExerciseType.Picture) pictureOptions else emptyList(),
+            sentence = if (type == ExerciseType.Translate) sentence else null,
+            translateToEnglish = toEnglish,
+            chips = if (type == ExerciseType.Translate) chips else emptyList()
         )
     }
 }
@@ -823,6 +1038,8 @@ private fun ExerciseView(
         ExerciseType.Match -> MatchExercise(exercise, enabled, onAnswer)
         ExerciseType.Build -> BuildExercise(exercise, enabled, onAnswer)
         ExerciseType.Speaking -> SpeakingExercise(exercise, endpoint, speak, stopSpeaking, enabled, onAnswer)
+        ExerciseType.Picture -> PictureExercise(exercise, speak, enabled, onAnswer)
+        ExerciseType.Translate -> TranslateExercise(exercise, speak, enabled, onAnswer)
     }
 }
 
@@ -881,6 +1098,218 @@ private fun OptionList(options: List<String>, correct: String, enabled: Boolean,
                 )
             }
         }
+    }
+}
+
+
+@Composable
+private fun PictureExercise(
+    exercise: Exercise,
+    speak: (List<SpeakSegment>, () -> Unit) -> Unit,
+    enabled: Boolean,
+    onAnswer: (Boolean, String, String) -> Unit
+) {
+    var picked by remember { mutableStateOf<Vocab?>(null) }
+    LaunchedEffect(exercise.uid) {
+        speak(listOf(SpeakSegment("mt", exercise.item.maltese))) {}
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("Select the correct image", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(
+                onClick = { speak(listOf(SpeakSegment("mt", exercise.item.maltese))) {} },
+                modifier = Modifier.size(56.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1CB0F6)),
+                contentPadding = PaddingValues(0.dp)
+            ) {
+                Icon(Icons.Default.VolumeUp, contentDescription = "Hear the word", modifier = Modifier.size(30.dp))
+            }
+            Column {
+                Text(
+                    "\"${exercise.item.maltese}\"",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF101B2D)
+                )
+                if (exercise.item.pronunciation.isNotBlank()) {
+                    Text("[${exercise.item.pronunciation}]", color = Color.Gray)
+                }
+            }
+        }
+        // 2x2 picture-card grid, Duolingo-style
+        exercise.pictureOptions.chunked(2).forEach { rowItems ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                rowItems.forEach { option ->
+                    val isPicked = picked == option
+                    val isCorrect = option.maltese == exercise.item.maltese
+                    val borderColor = when {
+                        !enabled && isCorrect -> Color(0xFF58CC02)
+                        !enabled && isPicked -> Color(0xFFFF4B4B)
+                        isPicked -> Color(0xFF1CB0F6)
+                        else -> Color(0xFFE5E5E5)
+                    }
+                    Surface(
+                        color = when {
+                            !enabled && isCorrect -> Color(0xFFD7FFB8)
+                            !enabled && isPicked -> Color(0xFFFFDFE0)
+                            isPicked -> Color(0xFFDDF4FF)
+                            else -> Color.White
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.weight(1f).height(158.dp)
+                            .border(2.dp, borderColor, RoundedCornerShape(18.dp))
+                            .clickable(enabled = enabled) { picked = option }
+                    ) {
+                        Column(
+                            Modifier.fillMaxSize().padding(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(option.picture, fontSize = 64.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                option.english,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isPicked) Color(0xFF1899D6) else Color(0xFF4B4B4B),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+                if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+        Button(
+            onClick = {
+                val chosen = picked ?: return@Button
+                onAnswer(
+                    chosen.maltese == exercise.item.maltese,
+                    "\"${exercise.item.maltese}\" = ${exercise.item.english} ${exercise.item.picture}",
+                    ""
+                )
+            },
+            enabled = enabled && picked != null,
+            modifier = Modifier.fillMaxWidth().height(54.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF58CC02))
+        ) { Text("Check", fontWeight = FontWeight.Bold) }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TranslateExercise(
+    exercise: Exercise,
+    speak: (List<SpeakSegment>, () -> Unit) -> Unit,
+    enabled: Boolean,
+    onAnswer: (Boolean, String, String) -> Unit
+) {
+    val sentence = exercise.sentence ?: return
+    val source = if (exercise.translateToEnglish) sentence.maltese else sentence.english
+    val target = if (exercise.translateToEnglish) sentence.english else sentence.maltese
+    val sourceLang = if (exercise.translateToEnglish) "mt" else "en"
+    var selected by remember { mutableStateOf<List<Int>>(emptyList()) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("Translate this sentence", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        // Fenku with a speech bubble, like Duolingo's characters
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FenkuImage(size = 96.dp)
+            Spacer(Modifier.width(10.dp))
+            Surface(
+                color = Color.White,
+                shape = RoundedCornerShape(18.dp),
+                shadowElevation = 2.dp,
+                modifier = Modifier.weight(1f)
+                    .border(2.dp, Color(0xFFE5E5E5), RoundedCornerShape(18.dp))
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    IconButton(
+                        onClick = { speak(listOf(SpeakSegment(sourceLang, source))) {} },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.VolumeUp,
+                            contentDescription = "Hear the sentence",
+                            tint = Color(0xFF1CB0F6),
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    Text(
+                        source,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFF101B2D)
+                    )
+                }
+            }
+        }
+        Text(
+            if (exercise.translateToEnglish) "Build it in English:" else "Build it in Maltese:",
+            color = Color.Gray, style = MaterialTheme.typography.labelLarge
+        )
+        // Answer line
+        Surface(
+            color = Color(0xFFF3F6FC), shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp)
+        ) {
+            FlowRow(
+                Modifier.padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (selected.isEmpty()) {
+                    Text("Tap the words below…", color = Color.Gray)
+                }
+                selected.forEach { chipIndex ->
+                    Surface(
+                        color = Color(0xFFD7FFB8), shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.border(2.dp, Color(0xFF58CC02), RoundedCornerShape(12.dp))
+                            .clickable(enabled = enabled) { selected = selected - chipIndex }
+                    ) {
+                        Text(
+                            exercise.chips[chipIndex],
+                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+        // Word bank
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            exercise.chips.forEachIndexed { chipIndex, word ->
+                val used = chipIndex in selected
+                Surface(
+                    color = if (used) Color(0xFFE5E5E5) else Color.White,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.border(2.dp, Color(0xFFE5E5E5), RoundedCornerShape(12.dp))
+                        .clickable(enabled = enabled && !used) { selected = selected + chipIndex }
+                ) {
+                    Text(
+                        word,
+                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        color = if (used) Color.Transparent else Color(0xFF101B2D),
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = {
+                val built = selected.joinToString(" ") { exercise.chips[it] }
+                val correct = normalizeSpeech(built) == normalizeSpeech(target)
+                onAnswer(correct, target, "")
+            },
+            enabled = enabled && selected.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth().height(54.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF58CC02))
+        ) { Text("Check", fontWeight = FontWeight.Bold) }
     }
 }
 

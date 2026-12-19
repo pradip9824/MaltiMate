@@ -128,12 +128,13 @@ function splitSpeak(raw) {
       const sayText = [m[1], ...lines.slice(i + 1)].join(' ');
       const speakSegments = parseSpeakSegments(sayText);
       const speak = speakSegments.map(seg => seg.text).join(' ');
-      const reply = lines.slice(0, i).join('\n').trim() || speak;
+      const reply = lines.slice(0, i).join('\n').replace(/\[(mt|en)\]/gi, '').trim() || speak;
       return { reply, speak, speakSegments };
     }
   }
   const speakSegments = parseSpeakSegments(text);
-  return { reply: text, speak: speakSegments.map(seg => seg.text).join(' '), speakSegments };
+  const reply = text.replace(/\[(mt|en)\]/gi, '').trim();
+  return { reply, speak: speakSegments.map(seg => seg.text).join(' '), speakSegments };
 }
 
 
@@ -213,7 +214,7 @@ app.post('/chat', async (req, res) => {
       'For new phrases, show: Maltese phrase, simple pronunciation guide, English meaning.',
       'End the visible reply with exactly one question or prompt that invites the learner to answer, ideally in Maltese.',
       'Distinguish Maltese spelling (including ċ, ġ, ħ, ż) carefully. Never pretend uncertain translations are certain; say when a phrase may vary by context.',
-      'Finally, after the visible reply, add one last line starting exactly with "SAY: " containing the full spoken version of your reply: everything a tutor would say aloud, in the same natural order as the visible reply, including the Maltese phrases AND the English explanations, meanings and corrections, so the learner hears every word pronounced. Tag every segment with its language: [mt] before Maltese text and [en] before English text, switching tags whenever the language switches, with no untagged text. Example: SAY: [mt]Bonġu! Kif int illum? [en]Good morning! How are you today? [mt]X\'għamilt illum? Skip only pronunciation guides and markdown in the SAY line. It will be spoken aloud segment by segment by Maltese and English voices and hidden from the learner.'
+      'Finally, after the visible reply, add one last line starting exactly with "SAY: " containing the full spoken version of your reply: everything a tutor would say aloud, in the same natural order as the visible reply, including the Maltese phrases AND the English explanations, meanings and corrections, so the learner hears every word pronounced. Tag every segment with its language: [mt] before Maltese text and [en] before English text, switching tags whenever the language switches, with no untagged text. Example: SAY: [mt]Bonġu! Kif int illum? [en]Good morning! How are you today? [mt]X\'għamilt illum? Skip only pronunciation guides and markdown in the SAY line. The visible reply itself must be plain text with NO [mt] or [en] tags — tags belong only in the SAY line. It will be spoken aloud segment by segment by Maltese and English voices and hidden from the learner.'
     ].join(' ');
 
     const modelsToTry = modelsToTryFor(providerName, provider);

@@ -151,7 +151,8 @@ private fun speakSegmentsFor(line: ChatLine): List<SpeakSegment> {
 }
 
 /** Render **bold** (and *italic*) instead of showing the markers. */
-private fun renderMarkdown(text: String): AnnotatedString = buildAnnotatedString {
+private fun renderMarkdown(rawText: String): AnnotatedString = buildAnnotatedString {
+    val text = rawText.replace(Regex("\\[(mt|en)\\]", RegexOption.IGNORE_CASE), "")
     val pattern = Regex("""\*\*([^*]+)\*\*|\*([^*]+)\*""")
     var last = 0
     for (match in pattern.findAll(text)) {

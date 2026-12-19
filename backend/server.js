@@ -87,24 +87,35 @@ app.post('/chat', async (req, res) => {
       'Distinguish Maltese spelling (including ċ, ġ, ħ, ż) carefully. Never pretend uncertain translations are certain; say when a phrase may vary by context.'
     ].join(' ');
 
-    const upstream = await fetch(provider.url, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: provider.model(),
-        temperature: 0.5,
-        messages: [
-          { role: 'system', content: system },
-          ...history,
-          { role: 'user', content: message }
-        ]
-      })
-    });
-    const data = await upstream.json().catch(() => ({}));
+    const modelsToTry = providerName === 'gemini' && !process.env.GEMINI_MODEL
+      ? ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.0-flash']
+      : [provider.model()];
+    let upstream;
+    let data = {};
+    let usedModel = modelsToTry[0];
+    for (const model of modelsToTry) {
+      usedModel = model;
+      upstream = await fetch(provider.url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          temperature: 0.5,
+          messages: [
+            { role: 'system', content: system },
+            ...history,
+            { role: 'user', content: message }
+          ]
+        })
+      });
+      data = await upstream.json().catch(() => ({}));
+      if (upstream.ok || upstream.status !== 404) break;
+      console.error('Model not available, trying next', providerName, model, upstream.status);
+    }
     if (!upstream.ok) {
-      console.error('Upstream error', providerName, upstream.status, data?.error?.message || '');
-      const detail = String(data?.error?.message || '').slice(0, 300);
-      return res.status(502).json({ error: 'AI provider request failed. Please try again.', provider: providerName, status: upstream.status, detail });
+      console.error('Upstream error', providerName, usedModel, upstream.status, JSON.stringify(data).slice(0, 500));
+      const detail = String(data?.error?.message || data?.error?.status || '').slice(0, 300);
+      return res.status(502).json({ error: 'AI provider request failed. Please try again.', provider: providerName, model: usedModel, status: upstream.status, detail });
     }
     res.json({ reply: data.choices?.[0]?.message?.content || 'Ejja nippruvaw mill-ġdid. Let us try that again.' });
   } catch (err) {

@@ -1,0 +1,30 @@
+name: Keep Mina awake
+
+on:
+  schedule:
+    # Every 10 minutes: Render's free tier sleeps after ~15 idle
+    # minutes, so this keeps maltimate-ai warm and removes the
+    # wake-up break before Mina's first reply.
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping Mina health endpoint
+        continue-on-error: true
+        run: |
+          for attempt in 1 2 3; do
+            if curl --fail --silent --show-error --max-time 90 \
+              https://maltimate-ai.onrender.com/health; then
+              echo
+              echo "Mina is awake."
+              exit 0
+            fi
+            echo "Ping attempt $attempt failed; retrying in 15 seconds..."
+            sleep 15
+          done
+          echo "Mina did not answer after 3 attempts; not failing the workflow."
+          exit 0

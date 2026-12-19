@@ -37,6 +37,22 @@ function pickProvider() {
   return null;
 }
 
+// Remember the last model that actually worked for each provider.
+// Some Gemini keys 404 on the first model in the fallback list;
+// without this cache every single chat would waste time (and a
+// request) rediscovering that before reaching the working model.
+const lastWorkingModel = new Map();
+
+function modelsToTryFor(providerName, provider) {
+  const configured = providerName === 'gemini' && !process.env.GEMINI_MODEL
+    ? ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.0-flash']
+    : [provider.model()];
+  const remembered = lastWorkingModel.get(providerName);
+  if (!remembered) return configured;
+  // Working model first; keep the rest as fallback if it later breaks.
+  return [remembered, ...configured.filter(model => model !== remembered)];
+}
+
 // --- Simple per-IP rate limit: 30 requests/minute ---
 const hits = new Map();
 function rateLimited(ip) {
@@ -114,9 +130,7 @@ app.post('/chat', async (req, res) => {
       'Finally, after the visible reply, add one last line starting exactly with "SAY: " followed only by the natural Maltese sentence or two you would speak aloud to the learner, like a real person talking. The SAY line must contain Maltese only: no English, no pronunciation guide, no markdown, no labels. It will be spoken by a Maltese voice and hidden from the learner.'
     ].join(' ');
 
-    const modelsToTry = providerName === 'gemini' && !process.env.GEMINI_MODEL
-      ? ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.0-flash']
-      : [provider.model()];
+    const modelsToTry = modelsToTryFor(providerName, provider);
     let upstream;
     let data = {};
     let usedModel = modelsToTry[0];
@@ -136,7 +150,13 @@ app.post('/chat', async (req, res) => {
         })
       });
       data = await upstream.json().catch(() => ({}));
-      if (upstream.ok || upstream.status !== 404) break;
+      if (upstream.ok) {
+        lastWorkingModel.set(providerName, model);
+        break;
+      }
+      if (upstream.status !== 404) break;
+      // This model is gone for this key; forget it if it was the cached one.
+      if (lastWorkingModel.get(providerName) === model) lastWorkingModel.delete(providerName);
       console.error('Model not available, trying next', providerName, model, upstream.status);
     }
     if (!upstream.ok) {

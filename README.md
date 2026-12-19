@@ -35,9 +35,19 @@ Or build locally with Android Studio (current stable), SDK Platform 35, JDK 17.
 Note: Render's free tier sleeps after ~15 idle minutes, which used to make Mina's first reply after a break take ~30–60 seconds while the server woke up. This repo's `.github/workflows/keep-alive.yml` pings `/health` every 10 minutes to keep the service awake and remove that break. Be aware this uses nearly all of Render's 750 free instance-hours per month for this one service (24×31 = 744 hours), so don't add a second always-on free service on the same account. GitHub's scheduled workflows can occasionally be delayed, so a rare wake-up pause is still possible; the app waits, retries, and falls back to offline Mina if the server can't be reached.
 
 ### 3. Connect the app
-In MaltiMate, tap the gear icon (top right) and enter the server base URL, e.g. `https://maltimate-ai.onrender.com` (do **not** add `/chat`). Save, then chat with Mina — scenario, level and history are sent with each message.
+Mina's server is **built into the app** (`https://maltimate-ai.onrender.com`), so full AI chat, voice call, natural voices and pronunciation checking work straight after installing — no setup. If you deploy your own backend, tap the gear icon (top right) and enter your server base URL (do **not** add `/chat`) to override the built-in one; clear the field to return to the built-in server.
 
 Backend API: `POST /chat` with JSON `{"message":"...","history":[],"mode":"Café","level":"Beginner"}` returns `{"reply":"...","speak":"..."}` where `speak` is the natural Maltese line Mina says aloud. `POST /tts` with `{"text":"Bonġu!","voice":"grace"}` returns MP3 audio in a Maltese neural voice (`joseph` also available). `GET /health` reports the active provider without exposing keys. Requests are rate-limited to 30/minute per IP. Before a public launch, add authentication and usage limits; AI API usage beyond free tiers may incur charges from the provider.
+
+## Share with friends
+
+Send friends this link — Mina is built in, so they just install and start learning:
+
+**https://github.com/pradip9824/MaltiMate/releases/latest**
+
+Download `MaltiMate.apk` from the latest release and open it to install (Android only). Because the APK comes from outside the Play Store, Android will ask to allow installs from the browser/files app ("Install unknown apps") — allow it for that app, then install. The in-app **Share MaltiMate** button (Home screen and Settings) sends this link with a friendly message.
+
+Note: everyone who installs the app shares the same free AI quota on the built-in server (about 500 AI messages/day in total across all users, with a soft cap of 150/day per person). If the day's quota runs out, Mina answers with her offline tutor and lessons keep working; full AI returns the next day.
 
 ## Project structure
 

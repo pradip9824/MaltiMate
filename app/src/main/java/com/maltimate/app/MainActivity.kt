@@ -71,6 +71,12 @@ private val Navy = Color(0xFF101B2D)
 private val Blue = Color(0xFF4778F5)
 private val Pale = Color(0xFFF3F6FC)
 
+// Mina's AI server is built in so friends can just install and use
+// the app — no settings to type. A custom server URL in Settings
+// overrides this; clearing it returns to the built-in server.
+private const val BUILT_IN_ENDPOINT = "https://maltimate-ai.onrender.com"
+private const val SHARE_LINK = "https://github.com/pradip9824/MaltiMate/releases/latest"
+
 private val lessons = listOf(
     Lesson("Greetings", "Bonġu", "Good morning", "Use Bonġu when greeting someone during the day. In the evening say Bonswa (good evening)."),
     Lesson("Polite words", "Grazzi", "Thank you", "A useful word in shops, at work and with friends. Grazzi ħafna means thank you very much."),
@@ -416,6 +422,16 @@ private fun offlineReply(message: String, mode: String, level: String): String {
     }
 }
 
+fun shareMaltiMate(context: android.content.Context) {
+    val text = "Merħba! 🇲🇹 I'm learning Maltese with MaltiMate — fun Duolingo-style lessons and Mina, an AI tutor you can chat and voice-call with. Mina is built in, just install and start:\n$SHARE_LINK"
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, "MaltiMate — learn Maltese with Mina")
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    context.startActivity(Intent.createChooser(intent, "Share MaltiMate"))
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { MaltiMateApp() } }
 }
@@ -449,7 +465,10 @@ fun MaltiMateApp() {
             .putString("last_practice_date", today.toString())
             .apply()
     }
+    // endpoint = custom server saved in Settings ("" = built-in).
     var endpoint by remember { mutableStateOf(prefs.getString("endpoint", "") ?: "") }
+    val effectiveEndpoint = endpoint.trim().ifBlank { BUILT_IN_ENDPOINT }
+    var showWelcome by remember { mutableStateOf(!prefs.getBoolean("welcome_seen", false)) }
     var voice by remember { mutableStateOf(prefs.getString("voice", "grace") ?: "grace") }
     var showSettings by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -586,7 +605,7 @@ fun MaltiMateApp() {
             } ?: false
         }
         val chosenVoice = voice
-        val baseUrl = endpoint.trimEnd('/')
+        val baseUrl = effectiveEndpoint.trimEnd('/')
         speakJob.value = scope.launch {
             try {
                 val audios: List<ByteArray?> = if (baseUrl.isBlank()) {
@@ -648,9 +667,9 @@ fun MaltiMateApp() {
         }
     }) { pad ->
         when (tab) {
-            0 -> HomeScreen(gameCompleted.size, streak, xp, { tab = 1 }, { tab = 2 }, { callSignal++; tab = 2 }, { daySignal++; tab = 2 }, Modifier.padding(pad))
+            0 -> HomeScreen(gameCompleted.size, streak, xp, { tab = 1 }, { tab = 2 }, { callSignal++; tab = 2 }, { daySignal++; tab = 2 }, { shareMaltiMate(context) }, Modifier.padding(pad))
             1 -> GameLessonsScreen(
-                endpoint = endpoint,
+                endpoint = effectiveEndpoint,
                 speak = { segments, onDone -> speakNatural(segments, onDone) },
                 stopSpeaking = { stopSpeaking() },
                 xp = xp,
@@ -662,26 +681,44 @@ fun MaltiMateApp() {
                 },
                 modifier = Modifier.padding(pad)
             )
-            2 -> ChatScreen(endpoint, { segments, onDone -> speakNatural(segments, onDone) }, { stopSpeaking() }, callSignal, { callSignal = 0 }, daySignal, { daySignal = 0 }, Modifier.padding(pad))
+            2 -> ChatScreen(effectiveEndpoint, { segments, onDone -> speakNatural(segments, onDone) }, { stopSpeaking() }, callSignal, { callSignal = 0 }, daySignal, { daySignal = 0 }, Modifier.padding(pad))
             else -> ProgressScreen(gameCompleted.size, streak, xp, Modifier.padding(pad))
         }
     }
-    if (showSettings) AlertDialog(onDismissRequest = { showSettings = false }, title = { Text("AI connection") }, text = {
+    if (showWelcome) AlertDialog(
+        onDismissRequest = { prefs.edit().putBoolean("welcome_seen", true).apply(); showWelcome = false },
+        title = { Text("Merħba! 🇲🇹 Welcome to MaltiMate") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Learn Maltese with Mina, your AI tutor — she is built in and ready, no setup needed.")
+                Text("🎮 Fun lessons with XP, hearts and a daily streak\n💬 Chat and roleplays (café, bus, work…)\n📞 Live voice call with Mina\n☀️ Talk about your normal day")
+                Text("Small daily steps. Real conversations.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = { Button(onClick = { prefs.edit().putBoolean("welcome_seen", true).apply(); showWelcome = false }) { Text("Start learning") } }
+    )
+    if (showSettings) AlertDialog(onDismissRequest = { showSettings = false }, title = { Text("Settings") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Mina already works offline with her built-in tutor. To enable full AI chat and her natural Maltese and English voices, deploy the MaltiMate backend and enter its server URL here. The AI key stays on the server, not in this app. Leave blank to stay offline.", style = MaterialTheme.typography.bodySmall)
-            OutlinedTextField(value = endpoint, onValueChange = { endpoint = it }, label = { Text("Server URL") }, placeholder = { Text("https://your-server.example.com") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Text("Mina's AI server is built in — chat, voice call, natural voices and pronunciation checking work straight away. The AI key stays on the server, not in this app.", style = MaterialTheme.typography.bodySmall)
+            Text(if (endpoint.isBlank()) "Using built-in server:\n$BUILT_IN_ENDPOINT" else "Using your custom server. Clear the field below to return to the built-in server.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+            OutlinedTextField(value = endpoint, onValueChange = { endpoint = it }, label = { Text("Custom server URL (optional)") }, placeholder = { Text(BUILT_IN_ENDPOINT) }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Text("Mina's voice", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Chip("Mina (Grace)", selected = voice == "grace") { voice = "grace" }
                 Chip("Joseph", selected = voice == "joseph") { voice = "joseph" }
             }
-            Text("Natural voice needs the server online. Offline, Mina uses your phone's voice.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+            Text("Natural voice needs internet. Offline, Mina uses your phone's voice and her built-in tutor.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+            OutlinedButton(onClick = { shareMaltiMate(context) }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.Share, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Share MaltiMate with friends")
+            }
         }
     }, confirmButton = { TextButton(onClick = { prefs.edit().putString("endpoint", endpoint.trim()).putString("voice", voice).apply(); showSettings = false }) { Text("Save") } }, dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel") } })
 }
 
-@Composable fun HomeScreen(done: Int, streak: Int, xp: Int, onLessons: () -> Unit, onChat: () -> Unit, onCall: () -> Unit, onNormalDay: () -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+@Composable fun HomeScreen(done: Int, streak: Int, xp: Int, onLessons: () -> Unit, onChat: () -> Unit, onCall: () -> Unit, onNormalDay: () -> Unit, onShare: () -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Card(colors = CardDefaults.cardColors(containerColor = Navy), shape = RoundedCornerShape(24.dp)) {
             Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("BONĠU!", color = Color(0xFFBFD0FF), fontWeight = FontWeight.Bold)
@@ -702,6 +739,11 @@ fun MaltiMateApp() {
             Icon(Icons.Default.Call, contentDescription = null)
             Spacer(Modifier.width(10.dp))
             Text("Call Mina — live voice conversation", fontWeight = FontWeight.Bold)
+        }
+        OutlinedButton(onClick = onShare, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+            Icon(Icons.Default.Share, contentDescription = null)
+            Spacer(Modifier.width(10.dp))
+            Text("Share MaltiMate with friends", fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1027,7 +1069,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Mina · AI Maltese tutor", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text(if (endpoint.isBlank()) "Offline tutor — connect a server in Settings for full AI chat" else "Connected to your AI server", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                Text(if (endpoint.isBlank()) "Offline tutor" else "Mina AI is built in — ready to chat", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
             }
             Button(
                 onClick = { startCall() },

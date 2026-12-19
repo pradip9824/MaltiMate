@@ -57,6 +57,33 @@ function modelsToTryFor(providerName, provider) {
   return [remembered, ...configured.filter(model => model !== remembered)];
 }
 
+// --- Daily AI quota protection (shared free quota) ---
+// Mina's server is built into the app, so everyone who installs it
+// shares one free Gemini quota (~500 AI messages/day in total).
+// Cap each IP at 150 AI requests/day (chat + transcribe combined)
+// so one heavy user can't use up everyone's day. In-memory by
+// date+IP; resets on restart, which is fine for a soft cap.
+const DAILY_AI_LIMIT_PER_IP = Number(process.env.DAILY_AI_LIMIT_PER_IP || 150);
+const dailyHits = new Map();
+function dailyAiLimitReached(ip) {
+  const today = new Date().toISOString().slice(0, 10);
+  if (dailyHits.size > 10_000) {
+    for (const key of dailyHits.keys()) {
+      if (!key.startsWith(today)) dailyHits.delete(key);
+    }
+  }
+  const key = `${today}|${ip}`;
+  const count = (dailyHits.get(key) || 0) + 1;
+  dailyHits.set(key, count);
+  return count > DAILY_AI_LIMIT_PER_IP;
+}
+function dailyLimitResponse(res) {
+  return res.status(429).json({
+    error: 'Daily limit reached — Mina will be back tomorrow. Lessons and offline Mina still work!',
+    dailyLimit: true
+  });
+}
+
 // --- Simple per-IP rate limit: 30 requests/minute ---
 const hits = new Map();
 function rateLimited(ip) {
@@ -349,6 +376,7 @@ app.post('/transcribe', async (req, res) => {
     if (rateLimited(req.ip || 'unknown')) {
       return res.status(429).json({ error: 'Too many requests — please wait a minute and try again.' });
     }
+    if (dailyAiLimitReached(req.ip || 'unknown')) return dailyLimitResponse(res);
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) return res.status(503).json({ error: 'Transcription is not configured on the server.' });
     const audioBase64 = String(req.body?.audioBase64 ?? '').replace(/\s/g, '');
@@ -398,7 +426,7 @@ app.post('/transcribe', async (req, res) => {
 
 app.get('/health', (_req, res) => {
   const provider = pickProvider();
-  res.json({ ok: true, service: 'MaltiMate AI', version: '1.8.0', provider: provider || 'none', model: provider ? (lastWorkingModel.get(provider) || null) : null });
+  res.json({ ok: true, service: 'MaltiMate AI', version: '1.9.0', provider: provider || 'none', model: provider ? (lastWorkingModel.get(provider) || null) : null });
 });
 
 app.post('/chat', async (req, res) => {
@@ -406,6 +434,7 @@ app.post('/chat', async (req, res) => {
     if (rateLimited(req.ip || 'unknown')) {
       return res.status(429).json({ error: 'Too many requests — please wait a minute and try again.' });
     }
+    if (dailyAiLimitReached(req.ip || 'unknown')) return dailyLimitResponse(res);
     const providerName = pickProvider();
     if (!providerName) return res.status(503).json({ error: 'AI is not configured on the server.' });
     const provider = PROVIDERS[providerName];

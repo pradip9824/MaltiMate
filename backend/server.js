@@ -45,7 +45,7 @@ const lastWorkingModel = new Map();
 
 function modelsToTryFor(providerName, provider) {
   const configured = providerName === 'gemini' && !process.env.GEMINI_MODEL
-    ? ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.0-flash']
+    ? ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']
     : [provider.model()];
   const remembered = lastWorkingModel.get(providerName);
   if (!remembered) return configured;

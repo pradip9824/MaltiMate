@@ -5,9 +5,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.os.Bundle
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -15,6 +17,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -29,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -38,6 +43,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -261,28 +268,77 @@ fun MaltiMateApp() {
     val scope = rememberCoroutineScope()
     val tts = remember { mutableStateOf<TextToSpeech?>(null) }
     val player = remember { mutableStateOf<MediaPlayer?>(null) }
+    val speakJob = remember { mutableStateOf<Job?>(null) }
+    // Generation counter: stopping/interrupting speech invalidates any
+    // pending completion callback so a voice-call loop never advances
+    // twice or restarts listening after the user interrupted Mina.
+    val speakGeneration = remember { mutableIntStateOf(0) }
+    val speakDone = remember { mutableStateOf<(() -> Unit)?>(null) }
     DisposableEffect(Unit) {
         val engine = TextToSpeech(context) { status -> if (status == TextToSpeech.SUCCESS) tts.value?.language = Locale("mt", "MT") }
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) {
+                val done = speakDone.value
+                speakDone.value = null
+                done?.invoke()
+            }
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                val done = speakDone.value
+                speakDone.value = null
+                done?.invoke()
+            }
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                // stopSpeaking() already invalidated the callback.
+            }
+        })
         tts.value = engine
         onDispose {
+            speakGeneration.intValue++
+            speakDone.value = null
+            speakJob.value?.cancel()
             engine.stop(); engine.shutdown()
             player.value?.release(); player.value = null
         }
     }
+    fun stopSpeaking() {
+        speakGeneration.intValue++
+        speakDone.value = null
+        speakJob.value?.cancel(); speakJob.value = null
+        try { player.value?.stop() } catch (e: Exception) { /* not playing */ }
+        player.value?.release(); player.value = null
+        tts.value?.stop()
+    }
     // Natural Maltese voice from the server when available; the phone's
     // own voice is the offline/failure fallback. Only the Maltese line
     // is spoken, never markdown, English or pronunciation guides.
-    fun speakNatural(rawText: String) {
+    // onDone fires exactly once when speech finishes naturally (not
+    // when interrupted via stopSpeaking), which drives the voice call.
+    fun speakNatural(rawText: String, onDone: () -> Unit = {}) {
         val text = stripMarkdown(rawText)
-        if (text.isBlank()) return
+        stopSpeaking()
+        val generation = speakGeneration.intValue
+        if (text.isBlank()) { onDone(); return }
+        fun finish() {
+            if (speakGeneration.intValue == generation) onDone()
+        }
         fun deviceVoice() {
+            if (speakGeneration.intValue != generation) return
             player.value?.release(); player.value = null
-            tts.value?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "mina")
+            val engine = tts.value
+            if (engine == null) { finish(); return }
+            speakDone.value = { finish() }
+            val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "mina-$generation")
+            if (result == TextToSpeech.ERROR) {
+                speakDone.value = null
+                finish()
+            }
         }
         if (endpoint.isBlank()) { deviceVoice(); return }
         val url = endpoint.trimEnd('/') + "/tts"
         val chosenVoice = voice
-        scope.launch {
+        speakJob.value = scope.launch {
             try {
                 val audio = withContext(Dispatchers.IO) {
                     val client = OkHttpClient.Builder()
@@ -298,23 +354,40 @@ fun MaltiMateApp() {
                         response.body?.bytes() ?: throw java.io.IOException("Empty TTS audio")
                     }
                 }
+                if (speakGeneration.intValue != generation) return@launch
                 if (audio.isEmpty()) throw java.io.IOException("Empty TTS audio")
-                val file = java.io.File(context.cacheDir, "mina-voice.mp3")
+                val file = java.io.File(context.cacheDir, "mina-voice-$generation.mp3")
                 withContext(Dispatchers.IO) { file.writeBytes(audio) }
+                if (speakGeneration.intValue != generation) return@launch
                 tts.value?.stop()
                 player.value?.release()
                 val mediaPlayer = MediaPlayer()
                 player.value = mediaPlayer
                 mediaPlayer.setDataSource(file.absolutePath)
-                mediaPlayer.setOnCompletionListener { it.release(); if (player.value === it) player.value = null }
-                mediaPlayer.setOnErrorListener { mp, _, _ -> mp.release(); if (player.value === mp) player.value = null; deviceVoice(); true }
+                mediaPlayer.setOnCompletionListener {
+                    it.release()
+                    if (player.value === it) player.value = null
+                    finish()
+                }
+                mediaPlayer.setOnErrorListener { mp, _, _ ->
+                    mp.release()
+                    if (player.value === mp) player.value = null
+                    if (speakGeneration.intValue == generation) deviceVoice()
+                    true
+                }
                 mediaPlayer.prepare()
+                if (speakGeneration.intValue != generation) {
+                    mediaPlayer.release()
+                    if (player.value === mediaPlayer) player.value = null
+                    return@launch
+                }
                 mediaPlayer.start()
             } catch (e: Exception) {
-                deviceVoice()
+                if (speakGeneration.intValue == generation) deviceVoice()
             }
         }
     }
+    var callSignal by remember { mutableIntStateOf(0) }
     Scaffold(containerColor = Pale, topBar = {
         TopAppBar(title = { Column { Text("MaltiMate 🇲🇹", fontWeight = FontWeight.Bold, color = Color.White); Text("Your Maltese learning companion", color = Color(0xFFCAD6EA), style = MaterialTheme.typography.labelSmall) } }, actions = { IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, null, tint = Color.White) } }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Navy))
     }, bottomBar = {
@@ -325,9 +398,9 @@ fun MaltiMateApp() {
         }
     }) { pad ->
         when (tab) {
-            0 -> HomeScreen(completed, streak, { tab = 1 }, { tab = 2 }, Modifier.padding(pad))
+            0 -> HomeScreen(completed, streak, { tab = 1 }, { tab = 2 }, { callSignal++; tab = 2 }, Modifier.padding(pad))
             1 -> LessonsScreen(completed, { lesson -> speakNatural(lesson.maltese) }, { completed++; prefs.edit().putInt("completed", completed).apply() }, Modifier.padding(pad))
-            2 -> ChatScreen(endpoint, { speakNatural(it) }, Modifier.padding(pad))
+            2 -> ChatScreen(endpoint, { text, onDone -> speakNatural(text, onDone) }, { stopSpeaking() }, callSignal, { callSignal = 0 }, Modifier.padding(pad))
             else -> ProgressScreen(completed, streak, Modifier.padding(pad))
         }
     }
@@ -345,7 +418,7 @@ fun MaltiMateApp() {
     }, confirmButton = { TextButton(onClick = { prefs.edit().putString("endpoint", endpoint.trim()).putString("voice", voice).apply(); showSettings = false }) { Text("Save") } }, dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel") } })
 }
 
-@Composable fun HomeScreen(done: Int, streak: Int, onLessons: () -> Unit, onChat: () -> Unit, modifier: Modifier = Modifier) {
+@Composable fun HomeScreen(done: Int, streak: Int, onLessons: () -> Unit, onChat: () -> Unit, onCall: () -> Unit, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Card(colors = CardDefaults.cardColors(containerColor = Navy), shape = RoundedCornerShape(24.dp)) {
             Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -361,6 +434,11 @@ fun MaltiMateApp() {
         }
         Text("Continue learning", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Card(onClick = onChat, colors = CardDefaults.cardColors(containerColor = Color.White)) { Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(48.dp).background(Color(0xFFE9EEFF), CircleShape), contentAlignment = Alignment.Center) { Text("👩🏻‍🏫", style = MaterialTheme.typography.headlineSmall) }; Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text("Talk with Mina", fontWeight = FontWeight.Bold); Text("Roleplays, voice chat and corrections with your tutor", style = MaterialTheme.typography.bodySmall, color = Color.Gray) }; Icon(Icons.Default.ChevronRight, null) } }
+        Button(onClick = onCall, modifier = Modifier.fillMaxWidth().height(56.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E9E6A))) {
+            Icon(Icons.Default.Call, contentDescription = null)
+            Spacer(Modifier.width(10.dp))
+            Text("Call Mina — live voice conversation", fontWeight = FontWeight.Bold)
+        }
     }
 }
 @Composable fun StatCard(label: String, value: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier) { Card(modifier, colors = CardDefaults.cardColors(containerColor = Color.White)) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Icon(icon, null, tint = Blue); Text(value, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold); Text(label, color = Color.Gray, style = MaterialTheme.typography.bodySmall) } } }
@@ -389,7 +467,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
-@Composable fun ChatScreen(endpoint: String, speak: (String) -> Unit, modifier: Modifier = Modifier) {
+@Composable fun ChatScreen(endpoint: String, speak: (String, () -> Unit) -> Unit, stopSpeaking: () -> Unit, callSignal: Int, onCallSignalConsumed: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("maltimate", 0) }
     val scope = rememberCoroutineScope()
@@ -399,6 +477,8 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     var mode by remember { mutableStateOf(prefs.getString("chat_mode", "Free chat") ?: "Free chat") }
     var level by remember { mutableStateOf(prefs.getString("chat_level", "Beginner") ?: "Beginner") }
     var autoSpeak by remember { mutableStateOf(prefs.getBoolean("auto_speak", false)) }
+    var inCall by remember { mutableStateOf(false) }
+    var pendingCall by remember { mutableStateOf(false) }
     val messages = remember {
         val restored = mutableStateListOf<ChatLine>()
         try {
@@ -435,11 +515,55 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         while (messages.size > 50) messages.removeAt(0)
         saveHistory()
         scope.launch { if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1) }
-        if (speakIt && autoSpeak) speak(speakTextFor(line))
+        if (speakIt && autoSpeak) speak(speakTextFor(line)) {}
+    }
+    // Shared by typed chat and the voice call: given the learner's
+    // message (already added to history), get Mina's reply line.
+    // Second value is true when the reply came from the AI server,
+    // false for the offline tutor (no endpoint or server failure).
+    suspend fun fetchReply(question: String): Pair<ChatLine, Boolean> {
+        if (endpoint.isBlank()) {
+            return ChatLine(offlineReply(question, mode, level), false) to false
+        }
+        val history = JSONArray()
+        messages.takeLast(12).forEach { history.put(JSONObject().put("role", if (it.fromUser) "user" else "assistant").put("content", it.text)) }
+        val payload = JSONObject().put("message", question).put("history", history).put("mode", mode).put("level", level).toString()
+        return try {
+            val (reply, speakLine) = withContext(Dispatchers.IO) {
+                // Keep-alive should keep the server warm, but allow
+                // generous timeouts and one retry just in case.
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(30, TimeUnit.SECONDS)
+                    .readTimeout(120, TimeUnit.SECONDS)
+                    .writeTimeout(30, TimeUnit.SECONDS)
+                    .build()
+                var lastError: Exception? = null
+                var result: Pair<String, String?>? = null
+                for (attempt in 1..2) {
+                    try {
+                        val request = Request.Builder().url(endpoint.trimEnd('/') + "/chat").post(payload.toRequestBody("application/json".toMediaType())).build()
+                        result = client.newCall(request).execute().use { response ->
+                            if (!response.isSuccessful) throw java.io.IOException("Server error ${response.code}")
+                            val json = JSONObject(response.body?.string() ?: "{}")
+                            json.optString("reply", "Sorry, I couldn't understand that.") to
+                                json.optString("speak").takeIf { it.isNotBlank() }
+                        }
+                        break
+                    } catch (e: Exception) {
+                        lastError = e
+                        if (attempt == 1) Thread.sleep(3000)
+                    }
+                }
+                result ?: throw (lastError ?: java.io.IOException("No reply from server"))
+            }
+            ChatLine(reply, false, speakLine) to true
+        } catch (e: Exception) {
+            ChatLine(offlineReply(question, mode, level), false) to false
+        }
     }
     fun send(raw: String) {
         val question = raw.trim()
-        if (question.isBlank() || busy) return
+        if (question.isBlank() || busy || inCall) return
         input = ""; error = ""
         addLine(ChatLine(question, true))
         if (endpoint.isBlank()) {
@@ -447,59 +571,78 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
             return
         }
         busy = true
-        val history = JSONArray()
-        messages.takeLast(12).forEach { history.put(JSONObject().put("role", if (it.fromUser) "user" else "assistant").put("content", it.text)) }
-        val payload = JSONObject().put("message", question).put("history", history).put("mode", mode).put("level", level).toString()
         scope.launch {
             try {
-                val (reply, speakLine) = withContext(Dispatchers.IO) {
-                    // Free hosting sleeps when idle and can take ~50s to wake,
-                    // so allow generous timeouts and retry once.
-                    val client = OkHttpClient.Builder()
-                        .connectTimeout(30, TimeUnit.SECONDS)
-                        .readTimeout(120, TimeUnit.SECONDS)
-                        .writeTimeout(30, TimeUnit.SECONDS)
-                        .build()
-                    var lastError: Exception? = null
-                    var result: Pair<String, String?>? = null
-                    for (attempt in 1..2) {
-                        try {
-                            val request = Request.Builder().url(endpoint.trimEnd('/') + "/chat").post(payload.toRequestBody("application/json".toMediaType())).build()
-                            result = client.newCall(request).execute().use { response ->
-                                if (!response.isSuccessful) throw java.io.IOException("Server error ${response.code}")
-                                val json = JSONObject(response.body?.string() ?: "{}")
-                                json.optString("reply", "Sorry, I couldn't understand that.") to
-                                    json.optString("speak").takeIf { it.isNotBlank() }
-                            }
-                            break
-                        } catch (e: Exception) {
-                            lastError = e
-                            if (attempt == 1) Thread.sleep(3000)
-                        }
-                    }
-                    result ?: throw (lastError ?: java.io.IOException("No reply from server"))
-                }
-                addLine(ChatLine(reply, false, speakLine), speakIt = true)
-            } catch (e: Exception) {
-                error = "Could not reach AI server — answering offline instead."
-                addLine(ChatLine(offlineReply(question, mode, level), false), speakIt = true)
+                val (line, online) = fetchReply(question)
+                if (!online) error = "Could not reach AI server — answering offline instead."
+                addLine(line, speakIt = true)
             } finally { busy = false }
         }
     }
 
     val recognizerAvailable = remember { SpeechRecognizer.isRecognitionAvailable(context) }
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (!granted) error = "Microphone permission is needed for speaking practice." }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            if (pendingCall) { pendingCall = false; inCall = true }
+        } else {
+            pendingCall = false
+            error = "Microphone permission is needed to talk with Mina. Allow it in Settings > Apps > MaltiMate > Permissions."
+        }
+    }
+    fun startCall() {
+        if (busy || inCall) return
+        error = ""
+        if (!recognizerAvailable) {
+            error = "Speech recognition is not available on this phone, so voice calls can't start. You can still chat by typing."
+            return
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            inCall = true
+        } else {
+            pendingCall = true
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    LaunchedEffect(callSignal) {
+        if (callSignal > 0) {
+            onCallSignalConsumed()
+            startCall()
+        }
+    }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         if (!spoken.isNullOrBlank()) {
             if (autoSpeak) send(spoken) else input = spoken
         }
     }
+    if (inCall) {
+        CallScreen(
+            mode = mode,
+            level = level,
+            onUserLine = { addLine(ChatLine(it, true)) },
+            fetchReply = { question -> fetchReply(question) },
+            onMinaLine = { addLine(it) },
+            speak = speak,
+            stopSpeaking = stopSpeaking,
+            onEnd = { inCall = false },
+            modifier = modifier
+        )
+        return
+    }
     Column(modifier.fillMaxSize().padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Mina · AI Maltese tutor", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(if (endpoint.isBlank()) "Offline tutor — connect a server in Settings for full AI chat" else "Connected to your AI server", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+            }
+            Button(
+                onClick = { startCall() },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E9E6A)),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Call Mina", fontWeight = FontWeight.Bold)
             }
             IconButton(onClick = {
                 messages.clear()
@@ -541,7 +684,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         }
         Spacer(Modifier.height(10.dp))
         LazyColumn(Modifier.weight(1f), state = listState, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(messages) { m -> Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.fromUser) Arrangement.End else Arrangement.Start) { Surface(color = if (m.fromUser) Blue else Color.White, shape = RoundedCornerShape(18.dp), modifier = Modifier.widthIn(max = 310.dp)) { Column(Modifier.padding(13.dp)) { Text(renderMarkdown(m.text), color = if (m.fromUser) Color.White else Navy); if (!m.fromUser) TextButton(onClick = { speak(speakTextFor(m)) }) { Icon(Icons.Default.VolumeUp, null); Text("Listen") } } } } }
+            items(messages) { m -> Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.fromUser) Arrangement.End else Arrangement.Start) { Surface(color = if (m.fromUser) Blue else Color.White, shape = RoundedCornerShape(18.dp), modifier = Modifier.widthIn(max = 310.dp)) { Column(Modifier.padding(13.dp)) { Text(renderMarkdown(m.text), color = if (m.fromUser) Color.White else Navy); if (!m.fromUser) TextButton(onClick = { speak(speakTextFor(m)) {} }) { Icon(Icons.Default.VolumeUp, null); Text("Listen") } } } } }
         }
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -553,6 +696,331 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Text("Mina is thinking… the first reply after a break can take up to a minute while her server wakes up.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
         }
+    }
+}
+
+
+private enum class CallStatus { Listening, Thinking, Speaking, Paused, Error }
+
+/**
+ * AirLearn-style live voice call with Mina: listen -> think -> speak ->
+ * listen again, continuously, until the learner hangs up. Tap while
+ * Mina is speaking to interrupt her and talk instead. Turns are saved
+ * into the normal chat history via the callbacks.
+ */
+@Composable
+fun CallScreen(
+    mode: String,
+    level: String,
+    onUserLine: (String) -> Unit,
+    fetchReply: suspend (String) -> Pair<ChatLine, Boolean>,
+    onMinaLine: (ChatLine) -> Unit,
+    speak: (String, () -> Unit) -> Unit,
+    stopSpeaking: () -> Unit,
+    onEnd: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf(CallStatus.Listening) }
+    var partial by remember { mutableStateOf("") }
+    var lastUser by remember { mutableStateOf("") }
+    var lastMina by remember { mutableStateOf(scenarioOpening(mode)) }
+    var hint by remember { mutableStateOf("") }
+    var elapsed by remember { mutableIntStateOf(0) }
+    var failures by remember { mutableIntStateOf(0) }
+    var ended by remember { mutableStateOf(false) }
+    var listening by remember { mutableStateOf(false) }
+    val loopJob = remember { mutableStateOf<Job?>(null) }
+    val recognizer = remember {
+        if (SpeechRecognizer.isRecognitionAvailable(context)) SpeechRecognizer.createSpeechRecognizer(context) else null
+    }
+    val currentFetch by rememberUpdatedState(fetchReply)
+    val currentSpeak by rememberUpdatedState(speak)
+    val currentStop by rememberUpdatedState(stopSpeaking)
+    val currentOnEnd by rememberUpdatedState(onEnd)
+
+    fun scheduleListen(delayMs: Long = 350) {
+        if (ended) return
+        loopJob.value?.cancel()
+        loopJob.value = scope.launch {
+            delay(delayMs)
+            startListening()
+        }
+    }
+
+    fun handleFinal(text: String) {
+        if (ended || status == CallStatus.Thinking || status == CallStatus.Speaking) return
+        failures = 0
+        partial = ""
+        lastUser = text
+        onUserLine(text)
+        status = CallStatus.Thinking
+        hint = ""
+        loopJob.value = scope.launch {
+            val (line, online) = currentFetch(text)
+            if (ended) return@launch
+            lastMina = line.text
+            onMinaLine(line)
+            hint = if (online) "" else "Offline Mina answered — the AI server couldn't be reached."
+            status = CallStatus.Speaking
+            currentSpeak(speakTextFor(line)) {
+                scope.launch {
+                    if (!ended) {
+                        status = CallStatus.Listening
+                        scheduleListen(300)
+                    }
+                }
+            }
+        }
+    }
+
+    fun handleError(error: Int) {
+        listening = false
+        if (ended) return
+        when (error) {
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                status = CallStatus.Error
+                hint = "Microphone permission is needed for voice calls. Allow it in Settings > Apps > MaltiMate > Permissions, then call again."
+            }
+            SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                failures++
+                if (failures >= 4) {
+                    failures = 0
+                    hint = "I didn't catch that. Speak a little closer to the phone, in Maltese or English."
+                    scheduleListen(1800)
+                } else {
+                    scheduleListen(500)
+                }
+            }
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> scheduleListen(1000)
+            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER -> {
+                failures++
+                hint = "Speech recognition needs a connection. Check your internet and try again."
+                if (failures >= 3) {
+                    failures = 0
+                    status = CallStatus.Paused
+                } else {
+                    scheduleListen(1500)
+                }
+            }
+            SpeechRecognizer.ERROR_AUDIO -> {
+                status = CallStatus.Paused
+                hint = "The microphone had a problem. Tap below to try again."
+            }
+            else -> {
+                failures++
+                if (failures >= 3) {
+                    failures = 0
+                    status = CallStatus.Paused
+                    hint = "Listening stopped. Tap below to talk again."
+                } else {
+                    scheduleListen(800)
+                }
+            }
+        }
+    }
+
+    fun startListening() {
+        if (ended || listening || status == CallStatus.Thinking || status == CallStatus.Speaking || status == CallStatus.Error) return
+        val rec = recognizer
+        if (rec == null) {
+            status = CallStatus.Error
+            hint = "Speech recognition is not available on this phone, so voice calls can't run. You can still chat by typing."
+            return
+        }
+        listening = true
+        status = CallStatus.Listening
+        partial = ""
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "mt-MT")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
+        }
+        try {
+            rec.startListening(intent)
+        } catch (e: Exception) {
+            handleError(SpeechRecognizer.ERROR_CLIENT)
+        }
+    }
+
+    fun interrupt() {
+        if (status != CallStatus.Speaking || ended) return
+        currentStop()
+        status = CallStatus.Listening
+        hint = ""
+        scheduleListen(300)
+    }
+
+    fun endCall() {
+        if (ended) return
+        ended = true
+        loopJob.value?.cancel()
+        try { recognizer?.cancel() } catch (e: Exception) { /* already stopped */ }
+        currentStop()
+        currentOnEnd()
+    }
+
+    DisposableEffect(Unit) {
+        view.keepScreenOn = true
+        val rec = recognizer
+        if (rec == null) {
+            status = CallStatus.Error
+            hint = "Speech recognition is not available on this phone, so voice calls can't run. You can still chat by typing."
+        } else {
+            rec.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    if (!ended && status != CallStatus.Thinking && status != CallStatus.Speaking) status = CallStatus.Listening
+                }
+                override fun onBeginningOfSpeech() { hint = "" }
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {
+                    // Results (or an error) follow shortly; handleFinal
+                    // moves us to Thinking. Changing status here would
+                    // make handleFinal's double-send guard reject them.
+                }
+                override fun onError(error: Int) = handleError(error)
+                override fun onResults(results: Bundle?) {
+                    listening = false
+                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()?.trim().orEmpty()
+                    if (text.isBlank()) handleError(SpeechRecognizer.ERROR_NO_MATCH) else handleFinal(text)
+                }
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()?.trim().orEmpty()
+                    if (text.isNotBlank()) partial = text
+                }
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            // Mina greets first, then the loop starts listening.
+            status = CallStatus.Speaking
+            currentSpeak(speakTextFor(ChatLine(scenarioOpening(mode), false))) {
+                scope.launch {
+                    if (!ended) {
+                        status = CallStatus.Listening
+                        scheduleListen(300)
+                    }
+                }
+            }
+        }
+        onDispose {
+            ended = true
+            loopJob.value?.cancel()
+            try { recognizer?.cancel() } catch (e: Exception) { /* already stopped */ }
+            try { recognizer?.destroy() } catch (e: Exception) { /* already destroyed */ }
+            currentStop()
+            view.keepScreenOn = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            elapsed++
+        }
+    }
+
+    val statusText = when (status) {
+        CallStatus.Listening -> "Listening… speak now"
+        CallStatus.Thinking -> "Mina is thinking…"
+        CallStatus.Speaking -> "Mina is speaking… tap to interrupt"
+        CallStatus.Paused -> "Paused"
+        CallStatus.Error -> "Call problem"
+    }
+    val minutes = elapsed / 60
+    val seconds = elapsed % 60
+
+    Column(
+        modifier.fillMaxSize().background(Navy).padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Spacer(Modifier.height(8.dp))
+        Box(
+            Modifier.size(116.dp).background(Color(0xFF24365A), CircleShape)
+                .clickable(enabled = status == CallStatus.Speaking) { interrupt() },
+            contentAlignment = Alignment.Center
+        ) {
+            Text("👩🏻‍🏫", style = MaterialTheme.typography.displayLarge)
+        }
+        Text("Mina", color = Color.White, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "$mode · $level · %d:%02d".format(minutes, seconds),
+            color = Color(0xFFCAD6EA),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            when (status) {
+                CallStatus.Listening -> Icon(Icons.Default.Mic, contentDescription = null, tint = Color(0xFF7BE3A8))
+                CallStatus.Thinking -> CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                CallStatus.Speaking -> Icon(Icons.Default.VolumeUp, contentDescription = null, tint = Color(0xFF7BE3A8))
+                else -> Icon(Icons.Default.MicOff, contentDescription = null, tint = Color(0xFFFFB4A2))
+            }
+            Text(statusText, color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
+        if (status == CallStatus.Listening) {
+            Text(
+                partial.ifBlank { "Say something in Maltese or English…" },
+                color = Color(0xFFD8E1F2),
+                style = MaterialTheme.typography.bodyLarge,
+                fontStyle = FontStyle.Italic
+            )
+        }
+        if (hint.isNotBlank()) {
+            Text(hint, color = Color(0xFFFFD9A8), style = MaterialTheme.typography.bodyMedium)
+        }
+        Surface(
+            color = Color.White,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth().weight(1f)
+        ) {
+            Column(
+                Modifier.padding(16.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (lastUser.isNotBlank()) {
+                    Text("You", color = Blue, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                    Text(lastUser, color = Navy, style = MaterialTheme.typography.bodyLarge)
+                }
+                Text("Mina", color = Blue, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                Text(renderMarkdown(lastMina), color = Navy, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (status == CallStatus.Speaking) {
+                OutlinedButton(onClick = { interrupt() }) {
+                    Icon(Icons.Default.Mic, contentDescription = null, tint = Color.White)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Interrupt", color = Color.White)
+                }
+            }
+            if (status == CallStatus.Paused) {
+                Button(onClick = { failures = 0; hint = ""; status = CallStatus.Listening; scheduleListen(0) }) {
+                    Icon(Icons.Default.Mic, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Tap to talk again")
+                }
+            }
+            Button(
+                onClick = { endCall() },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD64545)),
+                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 14.dp)
+            ) {
+                Icon(Icons.Default.CallEnd, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("End call", fontWeight = FontWeight.Bold)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
     }
 }
 

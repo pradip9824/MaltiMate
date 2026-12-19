@@ -1,13 +1,14 @@
 # MaltiMate — Android project
 
-A Maltese-learning Android app with **Mina**, a TalkPal-style conversation tutor. It includes a Compose UI, 20 practical lesson cards, local progress tracking, Android speech-to-text input, text-to-speech playback, scenario roleplays (café, bus, work, shopping, doctor, small talk), Beginner/Intermediate levels, an auto-speak voice loop, saved chat history, and a built-in **offline tutor** so Mina answers usefully with no server at all. An optional backend enables full AI chat.
+A Maltese-learning Android app with **Mina**, a TalkPal/AirLearn-style conversation tutor. It includes a Compose UI, 20 practical lesson cards, local progress tracking, Android speech-to-text input, natural Maltese neural-voice playback, scenario roleplays (café, bus, work, shopping, doctor, small talk), Beginner/Intermediate levels, an auto-speak voice loop, a **live voice call** with Mina (continuous listen → reply → speak, with tap-to-interrupt), saved chat history, and a built-in **offline tutor** so Mina answers usefully with no server at all. An optional backend enables full AI chat.
 
 ## Important capabilities and limits
 
 - **Offline Mina:** works with no server and no API key. She handles greetings, café/bus/work/shopping/doctor phrases, numbers, "how do you say…?" for common words, and gentle spelling corrections.
 - **Full AI chat:** requires the included backend deployed with an AI API key (free Gemini key works). The Android app never contains an API key.
 - **Voice input:** uses Android's installed speech-recognition service. Maltese availability depends on the device/provider; if unavailable, choose English in the system recognizer or use the keyboard.
-- **Voice output:** uses Android TextToSpeech. Maltese voice availability depends on installed TTS engines/language packs.
+- **Voice output:** with the backend connected, Mina speaks with a natural Maltese neural voice (Grace, or Joseph in settings) served by the backend's `/tts` endpoint. Offline or on failure she falls back to Android TextToSpeech, whose Maltese quality depends on installed TTS engines/language packs.
+- **Voice call:** tap **Call Mina** for a continuous spoken conversation. Call quality depends on the phone's speech-recognition service and how well it hears Maltese; turns are saved into chat history.
 - **Progress & chat history:** stored locally on the device.
 - Release APKs are signed with the project's release key (kept in GitHub Actions secrets, never in the repo). Debug APKs may not install on some phones (e.g. HyperOS) — use the signed release APK.
 
@@ -31,12 +32,12 @@ Or build locally with Android Studio (current stable), SDK Platform 35, JDK 17.
 3. When prompted for environment variables, paste your key into `GEMINI_API_KEY` (leave the others blank).
 4. Deploy. When it's live, open `https://YOUR-SERVICE.onrender.com/health` — it should return `{"ok":true,...,"provider":"gemini"}`.
 
-Note: Render's free tier sleeps when idle, so Mina's first reply after a break may take ~30–60 seconds while the server wakes up. The app falls back to offline Mina if the server can't be reached.
+Note: Render's free tier sleeps after ~15 idle minutes, which used to make Mina's first reply after a break take ~30–60 seconds while the server woke up. This repo's `.github/workflows/keep-alive.yml` pings `/health` every 10 minutes to keep the service awake and remove that break. Be aware this uses nearly all of Render's 750 free instance-hours per month for this one service (24×31 = 744 hours), so don't add a second always-on free service on the same account. GitHub's scheduled workflows can occasionally be delayed, so a rare wake-up pause is still possible; the app waits, retries, and falls back to offline Mina if the server can't be reached.
 
 ### 3. Connect the app
 In MaltiMate, tap the gear icon (top right) and enter the server base URL, e.g. `https://maltimate-ai.onrender.com` (do **not** add `/chat`). Save, then chat with Mina — scenario, level and history are sent with each message.
 
-Backend API: `POST /chat` with JSON `{"message":"...","history":[],"mode":"Café","level":"Beginner"}` returns `{"reply":"..."}`. `GET /health` reports the active provider without exposing keys. Requests are rate-limited to 30/minute per IP. Before a public launch, add authentication and usage limits; AI API usage beyond free tiers may incur charges from the provider.
+Backend API: `POST /chat` with JSON `{"message":"...","history":[],"mode":"Café","level":"Beginner"}` returns `{"reply":"...","speak":"..."}` where `speak` is the natural Maltese line Mina says aloud. `POST /tts` with `{"text":"Bonġu!","voice":"grace"}` returns MP3 audio in a Maltese neural voice (`joseph` also available). `GET /health` reports the active provider without exposing keys. Requests are rate-limited to 30/minute per IP. Before a public launch, add authentication and usage limits; AI API usage beyond free tiers may incur charges from the provider.
 
 ## Project structure
 
@@ -44,3 +45,4 @@ Backend API: `POST /chat` with JSON `{"message":"...","history":[],"mode":"Café
 - `backend/` — small Node.js/Express AI proxy (Gemini / Groq / OpenAI); protects the provider API key from the app
 - `render.yaml` — one-click Render deployment for the backend
 - `.github/workflows/android.yml` — automated debug + signed release APK build
+- `.github/workflows/keep-alive.yml` — pings the Render backend every 10 minutes so Mina doesn't take a wake-up break
